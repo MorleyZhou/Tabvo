@@ -1,7 +1,13 @@
 import { ViewRegistry } from './controller';
+import { favoritesMeta } from '../modules/favorites/meta';
+import { notesMeta } from '../modules/notes/meta';
 export const registry = new ViewRegistry();
-registry.register('favorites', async () => (await import('../modules/favorites/view')).default);
-registry.register('notes', async () => (await import('../modules/notes/view')).default);
+export const sidebarEntries = [favoritesMeta, notesMeta];
+registry.register(
+  favoritesMeta.id,
+  async () => (await import('../modules/favorites/view')).default,
+);
+registry.register(notesMeta.id, async () => (await import('../modules/notes/view')).default);
 // Acceptance fixture: its registration is the only integration with the host.
 registry.register('empty', async () => (await import('../modules/empty')).default);
 // Reserved IDs, with no P1/P2 business code loaded or registered in P0.

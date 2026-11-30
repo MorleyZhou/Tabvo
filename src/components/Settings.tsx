@@ -39,7 +39,7 @@ export function Settings({
   }, [open, tab]);
   if (!snapshot) return null;
   const purposes: Record<string, string> = {
-    storage: t('少量本机设置与临时侧栏路由', 'Small settings and temporary sidebar routing'),
+    storage: t('侧栏与工作台的临时页面路由', 'Temporary sidebar and workspace routing'),
     activeTab: t(
       '点击工具栏时读取当前页以快速收藏',
       'Read the current page when you open the toolbar popup',
@@ -183,8 +183,8 @@ export function Settings({
               </h3>
               <p>
                 {t(
-                  'Space、收藏、便笺及历史、本机会话保存在此浏览器配置的加密 IndexedDB 中。设备密钥不导出；临时侧栏请求仅留在内存存储中。数据持续保留，直到你主动删除或卸载扩展。便笺历史最多 20 版，会话最多 50 个。',
-                  'Spaces, favorites, notes with history, and sessions are encrypted in this browser profile’s IndexedDB. The device key is not exported. Temporary sidebar requests use memory storage. Data stays until you delete it or uninstall the extension. Notes retain up to 20 versions; sessions up to 50.',
+                  'Space、收藏、便笺及历史、本机会话保存在此浏览器配置的加密 IndexedDB 中。设备密钥不导出；临时侧栏请求与工作台页面登记仅留在内存存储中。数据持续保留，直到你主动删除或卸载扩展。便笺历史最多 20 版，会话最多 50 个。',
+                  'Spaces, favorites, notes with history, and sessions are encrypted in this browser profile’s IndexedDB. The device key is not exported. Temporary sidebar requests and workspace page registrations use memory storage. Data stays until you delete it or uninstall the extension. Notes retain up to 20 versions; sessions up to 50.',
                 )}
               </p>
             </>

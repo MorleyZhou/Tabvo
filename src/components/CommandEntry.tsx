@@ -14,11 +14,15 @@ export function CommandEntry({
   open,
   onOpenChange,
   onSettings,
+  onNote,
+  onNewNote,
   onSessions,
 }: {
   open: boolean;
   onOpenChange: (value: boolean) => void;
   onSettings: () => void;
+  onNote: () => void;
+  onNewNote: () => void;
   onSessions: () => void;
 }) {
   const t = useT();
@@ -32,12 +36,12 @@ export function CommandEntry({
     {
       title: t('打开便笺', 'Open notes'),
       icon: Notebook,
-      action: () => act(openSidebarView('notes')),
+      action: onNote,
     },
     {
       title: t('新建便笺', 'New note'),
       icon: Notebook,
-      action: () => act(openSidebarView('notes', { create: true })),
+      action: onNewNote,
     },
     { title: t('本机会话', 'Local sessions'), icon: ClockCounterClockwise, action: onSessions },
     { title: t('设置', 'Settings'), icon: GearSix, action: onSettings },

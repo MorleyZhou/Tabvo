@@ -10,7 +10,8 @@ import {
   ArrowUpRight,
 } from '@phosphor-icons/react';
 import { createReactView, type ViewProps } from '../../host/react-view';
-import { useTabvo, useT, repository, act, notice, translate } from '../../ui/store';
+import { useTabvo, useT, repository, act, notice } from '../../ui/store';
+import { favoritesMeta } from './meta';
 import { Modal, Field, Menu, Empty } from '../../ui/primitives';
 import { openUrl, getActivePage } from '../../platform/browser';
 import type { Navigation, Space } from '../../data/repository';
@@ -493,13 +494,4 @@ export function NavigationForm({
     </Modal>
   );
 }
-export default createReactView(
-  {
-    id: 'favorites',
-    get title() {
-      return translate('收藏', 'Favorites');
-    },
-    icon: 'star',
-  },
-  Favorites,
-);
+export default createReactView(favoritesMeta, Favorites);

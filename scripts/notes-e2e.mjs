@@ -28,156 +28,115 @@ async function check(name, callback) {
   checks.push(name);
   console.log(`PASS ${name}`);
 }
+async function saved(page) {
+  await until(() =>
+    page
+      .locator('.note-status')
+      .getAttribute('data-save-status')
+      .then((value) => value === 'saved'),
+  );
+}
+async function rejected(page) {
+  await until(() =>
+    page
+      .locator('.note-status')
+      .getAttribute('data-save-status')
+      .then((value) => value === 'error'),
+  );
+}
+async function editExisting(page) {
+  await page.locator('.note-reader-body').waitFor();
+  assert.equal(await page.locator('.note-title, .note-body').count(), 0);
+  await page.getByRole('button', { name: '编辑便笺', exact: true }).click();
+  await page.getByLabel('便笺正文', { exact: true }).waitFor();
+}
 try {
   const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
   const base = `chrome-extension://${new URL(worker.url()).host}`;
-  const page = await context.newPage();
+  let page = await context.newPage();
   await page.goto(`${base}/newtab.html`);
   await page.getByRole('button', { name: '新建便笺', exact: true }).waitFor();
-  const cdp = await context.newCDPSession(page);
-  let serial = 0;
-  const pending = new Map();
-  cdp.on('Target.receivedMessageFromTarget', (event) => {
-    const data = JSON.parse(event.message);
-    const response = pending.get(data.id);
-    if (response) {
-      pending.delete(data.id);
-      data.error
-        ? response.reject(new Error(JSON.stringify(data.error)))
-        : response.resolve(data.result);
-    }
-  });
-  async function attachPanel() {
-    let target;
-    await until(async () => {
-      const { targetInfos } = await cdp.send('Target.getTargets');
-      target = targetInfos.find((item) => item.url === `${base}/sidepanel.html`);
-      return !!target;
-    }, 'Native side panel did not open');
-    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId: target.targetId });
-    async function rpc(method, params = {}) {
-      const id = ++serial;
-      const response = new Promise((resolve, reject) => {
-        pending.set(id, { resolve, reject });
-        setTimeout(() => {
-          if (pending.delete(id)) reject(new Error(`CDP timeout: ${method}`));
-        }, 15000).unref();
-      });
-      await cdp.send('Target.sendMessageToTarget', {
-        sessionId,
-        message: JSON.stringify({ id, method, params }),
-      });
-      return response;
-    }
-    return {
-      rpc,
-      targetId: target.targetId,
-      async evaluate(expression) {
-        const result = await rpc('Runtime.evaluate', {
-          expression,
-          returnByValue: true,
-          awaitPromise: true,
-        });
-        if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
-        return result.result?.value;
-      },
-      async detach() {
-        await cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {});
-      },
-    };
-  }
-  async function closePanel(native) {
-    await native.detach();
-    await page.evaluate(async () => {
-      const window = await chrome.windows.getCurrent();
-      await chrome.sidePanel.close({ windowId: window.id });
-    });
-    // Let the native onClosed reset reach any surviving panel document before
-    // creating the normal-tab sidebar fixture used by later checks.
-    await page.waitForTimeout(250);
-  }
-  let native;
-  const title = '关闭即保存验收';
-  const body = '此正文在 input 事件后立即关闭原生侧栏，未等保存确认。';
-  await check(
-    'native sidebar input survives immediate close before save acknowledgement',
-    async () => {
-      await page.getByRole('button', { name: '新建便笺', exact: true }).click();
-      native = await attachPanel();
-      await until(() => native.evaluate('!!document.querySelector(".note-body")'));
-      // Hold the vault transaction so no write can acknowledge until after the
-      // editor document has gone. The lock is owned by this separate new-tab page.
-      await page.evaluate(async () => {
-        const db = await new Promise((resolve, reject) => {
-          const open = indexedDB.open('tabvo-vault');
-          open.onsuccess = () => resolve(open.result);
-          open.onerror = () => reject(open.error);
-        });
-        const tx = db.transaction(['records', 'meta'], 'readwrite');
-        let holding = true;
-        window.__tabvoNotesReviewRelease = () => {
-          holding = false;
-        };
-        await new Promise((resolve) => {
-          let first = true;
-          function pump() {
-            const read = tx.objectStore('meta').get('__notes_review_lock__');
-            read.onsuccess = () => {
-              if (first) {
-                first = false;
-                resolve();
-              }
-              if (holding) pump();
-            };
-          }
-          pump();
-        });
-        tx.oncomplete = () => {
-          db.close();
-          delete window.__tabvoNotesReviewRelease;
-        };
-      });
-      await native.evaluate(`(() => {
-      const input = document.querySelector('.note-title');
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(title)});
-      input.dispatchEvent(new Event('input',{bubbles:true}));
-      const textarea = document.querySelector('.note-body');
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(textarea,${JSON.stringify(body)});
-      textarea.dispatchEvent(new Event('input',{bubbles:true}));
-    })()`);
-      assert.equal(
-        await native.evaluate('document.querySelector(".note-status").dataset.saveStatus'),
-        'saving',
-      );
-      // No acknowledgement is possible while the transaction above is held.
-      await closePanel(native);
-      // Chromium may retain a closed panel document. Discard it too, exercising
-      // the browser's allowed teardown rather than relying on a hidden page.
-      await cdp.send('Target.closeTarget', { targetId: native.targetId }).catch(() => {});
-      await page.evaluate(() => window.__tabvoNotesReviewRelease());
-      await page.getByRole('button', { name: title, exact: true }).waitFor();
-      await page.getByRole('button', { name: title, exact: true }).click();
-      native = await attachPanel();
-      await until(() => native.evaluate('!!document.querySelector(".note-body")'));
-      assert.equal(await native.evaluate('document.querySelector(".note-body").value'), body);
-      assert.equal(await native.evaluate('document.querySelector(".note-title").value'), title);
-      await closePanel(native);
-    },
-  );
+  let noteId;
+  const title = '关闭工作台即保存验收';
+  const body = '此正文在 input 事件后立即关闭工作台标签，未等保存确认。';
+  await check('workspace input survives closing its tab before save acknowledgement', async () => {
+    await page.getByRole('button', { name: '新建便笺', exact: true }).click();
+    await page.getByLabel('便笺正文', { exact: true }).waitFor();
+    await until(() => Promise.resolve(/^#notes\/(?!new$)[^/]+$/.test(new URL(page.url()).hash)));
+    noteId = decodeURIComponent(new URL(page.url()).hash.slice('#notes/'.length));
+    await saved(page);
 
-  // A normal extension tab lets Playwright interact with the exact same packaged
-  // sidebar document. The native panel path was tested above.
-  const sidebarCreated = context.waitForEvent('page');
-  await page.evaluate((url) => chrome.windows.create({ url }), `${base}/sidepanel.html`);
-  const sidebar = await sidebarCreated;
-  await sidebar.setViewportSize({ width: 360, height: 800 });
-  await sidebar.goto(`${base}/sidepanel.html`);
-  await sidebar.getByRole('button', { name: '打开便笺视图', exact: true }).click();
-  await sidebar.getByRole('button', { name: new RegExp(title) }).click();
-  const textarea = sidebar.getByLabel('便笺正文', { exact: true });
+    // A separate extension document owns the transaction. Closing the actual
+    // editor tab must neither release this lock nor keep its React page alive.
+    const lockPage = await context.newPage();
+    await lockPage.goto(`${base}/options.html`);
+    await lockPage.getByLabel('界面语言', { exact: true }).waitFor();
+    await lockPage.evaluate(async () => {
+      const db = await new Promise((resolve, reject) => {
+        const open = indexedDB.open('tabvo-vault');
+        open.onsuccess = () => resolve(open.result);
+        open.onerror = () => reject(open.error);
+      });
+      const transaction = db.transaction(['records', 'meta'], 'readwrite');
+      let holding = true;
+      const released = new Promise((resolve, reject) => {
+        transaction.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        transaction.onabort = () => {
+          db.close();
+          reject(transaction.error ?? new Error('Review lock aborted'));
+        };
+      });
+      window.__tabvoNotesReviewRelease = () => {
+        holding = false;
+        return released;
+      };
+      await new Promise((resolve) => {
+        let first = true;
+        function pump() {
+          const read = transaction.objectStore('meta').get('__notes_review_lock__');
+          read.onsuccess = () => {
+            if (first) {
+              first = false;
+              resolve();
+            }
+            if (holding) pump();
+          };
+        }
+        pump();
+      });
+    });
+    await page.bringToFront();
+    await page.getByLabel('便笺标题', { exact: true }).fill(title);
+    await page.getByLabel('便笺正文', { exact: true }).fill(body);
+    assert.equal(await page.locator('.note-status').getAttribute('data-save-status'), 'saving');
+    const closedEditor = page;
+    await page.close();
+    assert.equal(closedEditor.isClosed(), true);
+    await lockPage.evaluate(() => window.__tabvoNotesReviewRelease());
+
+    page = await context.newPage();
+    await page.goto(`${base}/newtab.html#notes/${encodeURIComponent(noteId)}`);
+    await page.locator('.note-reader-body').waitFor();
+    await until(() =>
+      page
+        .locator('.note-reader-body')
+        .innerText()
+        .then((value) => value === body),
+    );
+    assert.equal(await page.locator('.note-reader-title').innerText(), title);
+    assert.equal(await page.locator('.note-title, .note-body').count(), 0);
+    await lockPage.close();
+    await editExisting(page);
+    assert.equal(await page.getByLabel('便笺正文', { exact: true }).inputValue(), body);
+  });
+
+  const textarea = page.getByLabel('便笺正文', { exact: true });
   const tooLargeLength = 768 * 1024 + 1;
   await check(
-    'older successful acknowledgement cannot mark a newer rejected draft as saved',
+    'older acknowledgements cannot mark a newer rejected workspace draft as saved',
     async () => {
       await textarea.evaluate((element, length) => {
         const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
@@ -186,93 +145,96 @@ try {
         setter.call(element, 'x'.repeat(length));
         element.dispatchEvent(new Event('input', { bubbles: true }));
       }, tooLargeLength);
-      await until(
-        async () =>
-          (await sidebar.locator('.note-status').count()) > 0 &&
-          (await sidebar.locator('.note-status').getAttribute('data-save-status')) === 'error',
-      );
-      await sidebar.waitForTimeout(300);
-      assert.equal(await sidebar.locator('.note-status').getAttribute('data-save-status'), 'error');
+      await rejected(page);
+      await page.waitForTimeout(300);
+      assert.equal(await page.locator('.note-status').getAttribute('data-save-status'), 'error');
       assert.equal((await textarea.inputValue()).length, tooLargeLength);
     },
   );
   await check(
-    'failed save keeps the draft and blocks editor Back and version-history navigation',
+    'failed saves keep the draft and block workspace Back, Done, and history',
     async () => {
-      await sidebar.getByRole('button', { name: '全部便笺', exact: true }).click();
-      assert.equal(await textarea.count(), 1);
+      const route = new URL(page.url()).hash;
+      await page.getByRole('button', { name: '返回工作台', exact: true }).click();
+      await rejected(page);
+      assert.equal(new URL(page.url()).hash, route);
       assert.equal((await textarea.inputValue()).length, tooLargeLength);
-      await sidebar.getByRole('button', { name: '版本历史', exact: true }).click();
-      assert.equal(await sidebar.locator('.history-list').count(), 0);
-      await sidebar.screenshot({ path: 'test-results/notes/rejected-draft.png' });
+      await page.getByRole('button', { name: '完成编辑', exact: true }).click();
+      await rejected(page);
+      assert.equal(await textarea.count(), 1);
+      assert.equal(await page.locator('.note-reader-body').count(), 0);
+      await page.getByRole('button', { name: '版本历史', exact: true }).click();
+      await rejected(page);
+      assert.equal(await page.locator('.history-list').count(), 0);
+      await page.screenshot({ path: 'test-results/notes/rejected-draft.png' });
     },
   );
-  await check('rejected draft survives host-view navigation inside the sidebar', async () => {
-    await sidebar.getByRole('button', { name: '返回', exact: true }).click();
-    await sidebar.getByRole('button', { name: '打开便笺视图', exact: true }).click();
-    await sidebar.getByRole('button', { name: new RegExp(title) }).click();
-    assert.equal((await textarea.inputValue()).length, tooLargeLength);
-  });
+  await check(
+    'rejected drafts reopen in edit mode after forced in-document hash navigation',
+    async () => {
+      // A browser/history action can change the hash outside the editor buttons.
+      // This deliberately bypasses their save guard and checks in-document drafts.
+      await page.evaluate(() => {
+        location.hash = '#/';
+      });
+      await page.getByRole('button', { name: title, exact: true }).waitFor();
+      await page.getByRole('button', { name: title, exact: true }).click();
+      await page.getByLabel('便笺正文', { exact: true }).waitFor();
+      assert.equal(await page.locator('.note-reader-body').count(), 0);
+      await rejected(page);
+      assert.equal((await textarea.inputValue()).length, tooLargeLength);
+    },
+  );
   const recoveredBody = '缩减后可以正常保存和重新打开。';
-  await check('reducing an oversized draft recovers saving and persists after reload', async () => {
+  await check('reducing an oversized workspace draft saves it and survives reload', async () => {
     await textarea.fill(recoveredBody);
-    await until(() =>
-      sidebar
-        .locator('.note-status')
-        .getAttribute('data-save-status')
-        .then((status) => status === 'saved'),
-    );
-    await sidebar.reload();
-    await sidebar.getByRole('button', { name: '打开便笺视图', exact: true }).click();
-    await sidebar.getByRole('button', { name: new RegExp(title) }).click();
+    await saved(page);
+    await page.reload();
+    await page.locator('.note-reader-body').waitFor();
+    assert.equal(await page.locator('.note-reader-body').innerText(), recoveredBody);
+    await editExisting(page);
     assert.equal(await textarea.inputValue(), recoveredBody);
   });
   await check(
-    'cross-page updates refresh clean editors and preserve rejected active drafts',
+    'multiple workspace tabs refresh clean editors and preserve rejected active input',
     async () => {
       const second = await context.newPage();
-      await second.goto(`${base}/sidepanel.html`);
-      await second.getByRole('button', { name: '打开便笺视图', exact: true }).click();
-      await second.getByRole('button', { name: new RegExp(title) }).click();
+      await second.goto(`${base}/newtab.html#notes/${encodeURIComponent(noteId)}`);
+      await editExisting(second);
+      const secondBody = second.getByLabel('便笺正文', { exact: true });
       await textarea.fill('本页面先前保存的版本');
-      await until(() =>
-        second
-          .getByLabel('便笺正文', { exact: true })
-          .inputValue()
-          .then((value) => value === '本页面先前保存的版本'),
-      );
-      await second.getByLabel('便笺正文', { exact: true }).fill('另一个页面更新的正文');
+      await saved(page);
+      await until(() => secondBody.inputValue().then((value) => value === '本页面先前保存的版本'));
+      await secondBody.fill('另一个页面更新的正文');
+      await saved(second);
       await until(() => textarea.inputValue().then((value) => value === '另一个页面更新的正文'));
-      await second.getByLabel('便笺正文', { exact: true }).fill('本页面先前保存的版本');
+      await secondBody.fill('本页面先前保存的版本');
+      await saved(second);
       await until(() => textarea.inputValue().then((value) => value === '本页面先前保存的版本'));
       await textarea.fill('z'.repeat(tooLargeLength));
+      await rejected(page);
+      await secondBody.fill('另一页面的新版本，不能覆盖尚未保存的输入');
+      await saved(second);
       await until(() =>
-        sidebar
-          .locator('.note-status')
-          .getAttribute('data-save-status')
-          .then((status) => status === 'error'),
-      );
-      await second
-        .getByLabel('便笺正文', { exact: true })
-        .fill('另一页面的新版本，不能覆盖尚未保存的输入');
-      await until(() =>
-        sidebar
-          .locator('.note-editor .hint')
+        page
+          .locator('.document-paper .hint')
           .innerText()
-          .then((text) => text.includes('其他页面有更新')),
+          .then((value) => value.includes('其他页面有更新')),
       );
       assert.equal((await textarea.inputValue()).length, tooLargeLength);
       await textarea.fill('我正在输入并保留的草稿');
-      await until(() =>
-        sidebar
-          .locator('.note-status')
-          .getAttribute('data-save-status')
-          .then((status) => status === 'saved'),
-      );
+      await saved(page);
       await second.close();
+      await page.reload();
+      await until(() =>
+        page
+          .locator('.note-reader-body')
+          .innerText()
+          .then((value) => value === '我正在输入并保留的草稿'),
+      );
     },
   );
-  await check('no page exceptions', async () => assert.deepEqual(errors, []));
+  await check('no workspace page exceptions', async () => assert.deepEqual(errors, []));
   await writeFile(
     'test-results/notes/e2e.json',
     JSON.stringify({ browser: await context.browser()?.version(), checks, errors }, null, 2),
@@ -283,9 +245,9 @@ try {
     'test-results/notes/e2e.json',
     JSON.stringify({ checks, errors, failure: String(error) }, null, 2),
   );
-  for (const [i, page] of context.pages().entries()) {
+  for (const [index, page] of context.pages().entries()) {
     try {
-      await page.screenshot({ path: `test-results/notes/failure-${i}.png` });
+      await page.screenshot({ path: `test-results/notes/failure-${index}.png` });
     } catch {}
   }
   throw error;

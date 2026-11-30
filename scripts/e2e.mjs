@@ -1,6 +1,6 @@
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 await mkdir('test-results', { recursive: true });
@@ -115,34 +115,175 @@ try {
   });
 
   let native;
-  await check('new tab opens the real native sidebar in notes view', async () => {
-    await page.getByRole('button', { name: '新建便笺', exact: true }).click();
-    native = await attachPanel();
-    await until(
-      () => native.evaluate('!!document.querySelector(".note-body")'),
-      'Native notes did not activate',
-    );
-    assert.equal(await native.evaluate('document.querySelector(".space-bar") === null'), true);
-    await native.evaluate(`(() => {
-      const input = document.querySelector('.note-title');
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Tabvo 验收便笺');
-      input.dispatchEvent(new Event('input',{bubbles:true}));
-      const textarea = document.querySelector('.note-body');
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(textarea,'全局便笺 · local encrypted note');
-      textarea.dispatchEvent(new Event('input',{bubbles:true}));
-    })()`);
-    await until(() =>
-      native.evaluate('document.querySelector(".note-status")?.innerText.includes("已加密保存")'),
-    );
-    const screenshot = await native.rpc('Page.captureScreenshot');
-    await writeFile('test-results/sidebar-notes.png', Buffer.from(screenshot.data, 'base64'));
-    await until(() =>
-      page
-        .getByRole('button', { name: 'Tabvo 验收便笺', exact: true })
-        .count()
-        .then((n) => n > 0),
-    );
-  });
+  let noteId;
+  const noteTitle = 'Tabvo 验收便笺';
+  const noteBody = '全局便笺 · local encrypted note';
+  const noNativePanel = async () => {
+    const { targetInfos } = await cdp.send('Target.getTargets');
+    return !targetInfos.some((target) => target.url === `${base}/sidepanel.html`);
+  };
+  await check(
+    'new-tab note creation stays in the workspace and does not open a sidebar',
+    async () => {
+      const pagesBefore = context.pages().length;
+      const historyBefore = await page.evaluate(() => {
+        window.__tabvoE2ENoteRoutes = [];
+        window.addEventListener('hashchange', (event) => {
+          window.__tabvoE2ENoteRoutes.push(new URL(event.newURL || location.href).hash);
+        });
+        return history.length;
+      });
+      await page.getByRole('button', { name: '新建便笺', exact: true }).click();
+      await page.getByLabel('便笺正文', { exact: true }).waitFor();
+      await until(() => Promise.resolve(/^#notes\/(?!new$)[^/]+$/.test(new URL(page.url()).hash)));
+      noteId = decodeURIComponent(new URL(page.url()).hash.slice('#notes/'.length));
+      assert.equal(
+        await page.evaluate(() => window.__tabvoE2ENoteRoutes.includes('#notes/new')),
+        true,
+      );
+      assert.equal(
+        await page.evaluate(() => history.length),
+        historyBefore + 1,
+        'Creation replaces the temporary new route instead of adding another history entry',
+      );
+      assert.equal(context.pages().length, pagesBefore);
+      assert.equal(await noNativePanel(), true);
+      await page.getByLabel('便笺标题', { exact: true }).fill(noteTitle);
+      await page.getByLabel('便笺正文', { exact: true }).fill(noteBody);
+      await until(() =>
+        page
+          .locator('.note-status')
+          .getAttribute('data-save-status')
+          .then((value) => value === 'saved'),
+      );
+      await page.screenshot({ path: 'test-results/newtab-note-editor.png' });
+      await page.getByRole('button', { name: '返回工作台', exact: true }).click();
+      await until(() => Promise.resolve(new URL(page.url()).hash === '#/'));
+      await page.getByRole('button', { name: noteTitle, exact: true }).waitFor();
+    },
+  );
+  await check(
+    'note cards open a same-tab reader and edit only after an explicit click',
+    async () => {
+      const pagesBefore = context.pages().length;
+      await page.getByRole('button', { name: noteTitle, exact: true }).click();
+      await page.locator('.note-reader-body').waitFor();
+      assert.equal(new URL(page.url()).hash, `#notes/${noteId}`);
+      assert.equal(context.pages().length, pagesBefore);
+      assert.equal(await noNativePanel(), true);
+      assert.equal(await page.locator('.note-body, .note-title').count(), 0);
+      assert.equal(await page.locator('.note-reader-title').innerText(), noteTitle);
+      assert.equal(await page.locator('.note-reader-body').innerText(), noteBody);
+      await page.getByRole('button', { name: '编辑便笺', exact: true }).click();
+      assert.equal(await page.getByLabel('便笺正文', { exact: true }).inputValue(), noteBody);
+      await page.getByRole('button', { name: '完成编辑', exact: true }).click();
+      await page.locator('.note-reader-body').waitFor();
+      assert.equal(await page.locator('.note-body, .note-title').count(), 0);
+      await page.screenshot({ path: 'test-results/newtab-note-reader.png' });
+      await page.getByRole('button', { name: '返回工作台', exact: true }).click();
+      await page.getByRole('button', { name: '打开收藏侧栏', exact: true }).waitFor();
+    },
+  );
+  await check(
+    'reader commands can create another note and workspace deletion asks for confirmation',
+    async () => {
+      await page.getByRole('button', { name: noteTitle, exact: true }).click();
+      await page.locator('.note-reader-body').waitFor();
+      await page.getByRole('button', { name: '命令', exact: true }).click();
+      await page.getByRole('button', { name: '新建便笺', exact: true }).click();
+      await page.getByLabel('便笺正文', { exact: true }).waitFor();
+      await until(() => Promise.resolve(/^#notes\/(?!new$)[^/]+$/.test(new URL(page.url()).hash)));
+      const nextId = decodeURIComponent(new URL(page.url()).hash.slice('#notes/'.length));
+      assert.notEqual(nextId, noteId, 'New → existing note → new creates a distinct note');
+      const temporaryTitle = '命令创建后删除验收';
+      await page.getByLabel('便笺标题', { exact: true }).fill(temporaryTitle);
+      await page
+        .getByLabel('便笺正文', { exact: true })
+        .fill('从阅读页的命令入口创建，删除前必须确认。');
+      await until(() =>
+        page
+          .locator('.note-status')
+          .getAttribute('data-save-status')
+          .then((value) => value === 'saved'),
+      );
+      await page.getByRole('button', { name: '完成编辑', exact: true }).click();
+      await page.locator('.note-reader-body').waitFor();
+      await page.getByRole('button', { name: '管理便笺', exact: true }).click();
+      page.once('dialog', (dialog) => dialog.dismiss());
+      await page.getByRole('menuitem', { name: '删除便笺与历史', exact: true }).click();
+      assert.equal(new URL(page.url()).hash, `#notes/${nextId}`);
+      assert.equal(await page.locator('.note-reader-title').innerText(), temporaryTitle);
+      await page.getByRole('button', { name: '管理便笺', exact: true }).click();
+      page.once('dialog', (dialog) => dialog.accept());
+      await page.getByRole('menuitem', { name: '删除便笺与历史', exact: true }).click();
+      await until(() => Promise.resolve(new URL(page.url()).hash === '#/'));
+      await page.getByRole('button', { name: noteTitle, exact: true }).waitFor();
+      assert.equal(
+        await page.getByRole('button', { name: temporaryTitle, exact: true }).count(),
+        0,
+      );
+      assert.equal(await noNativePanel(), true);
+    },
+  );
+  await check(
+    'sidebar notes contain only titles and times and reuse the existing workspace tab',
+    async () => {
+      await page.getByRole('button', { name: '打开收藏侧栏', exact: true }).click();
+      native = await attachPanel();
+      await until(() => native.evaluate('!!document.querySelector(".space-bar")'));
+      const currentTabId = await page.evaluate(() =>
+        chrome.tabs.getCurrent().then((tab) => tab.id),
+      );
+      const tabCount = await page.evaluate(() =>
+        chrome.tabs.query({ currentWindow: true }).then((tabs) => tabs.length),
+      );
+      await native.evaluate(`document.querySelector('button[aria-label="打开便笺视图"]').click()`);
+      await until(() => native.evaluate('!!document.querySelector(".note-list-row")'));
+      assert.equal(await native.evaluate('document.querySelector(".space-bar") === null'), true);
+      assert.equal(
+        await native.evaluate(
+          'document.querySelectorAll(".note-body, .note-title, textarea").length',
+        ),
+        0,
+      );
+      assert.equal(
+        await native.evaluate(`document.body.innerText.includes(${JSON.stringify(noteBody)})`),
+        false,
+      );
+      const rows = await native.evaluate(
+        `Array.from(document.querySelectorAll('.note-list-row')).map(row => ({ title: row.querySelector('strong')?.textContent, time: row.querySelector('time, small')?.textContent, preview: !!row.querySelector('pre, .note-preview, .note-body') }))`,
+      );
+      assert.equal(
+        rows.some((row) => row.title === noteTitle && row.time && !row.preview),
+        true,
+      );
+      const screenshot = await native.rpc('Page.captureScreenshot');
+      await writeFile('test-results/sidebar-notes.png', Buffer.from(screenshot.data, 'base64'));
+      await native.evaluate(
+        `Array.from(document.querySelectorAll('.note-list-row > button')).find(button => button.querySelector('strong')?.textContent === ${JSON.stringify(noteTitle)}).click()`,
+      );
+      await page.locator('.note-reader-body').waitFor();
+      assert.equal(new URL(page.url()).hash, `#notes/${noteId}`);
+      assert.equal(
+        await page.evaluate(() =>
+          chrome.tabs.query({ currentWindow: true }).then((tabs) => tabs.length),
+        ),
+        tabCount,
+      );
+      assert.equal(
+        await page.evaluate(() =>
+          chrome.tabs.query({ currentWindow: true, active: true }).then((tabs) => tabs[0]?.id),
+        ),
+        currentTabId,
+      );
+      assert.equal(
+        await native.evaluate('document.querySelectorAll(".note-body, .note-title").length'),
+        0,
+      );
+      assert.equal(await native.evaluate('!!document.querySelector(".note-list-row")'), true);
+      await page.getByRole('button', { name: '返回工作台', exact: true }).click();
+    },
+  );
   await check('native close and reopen defaults to favorites and preserves data', async () => {
     await closePanel();
     await page.getByRole('button', { name: '打开收藏侧栏', exact: true }).click();
@@ -150,11 +291,24 @@ try {
     await until(() => native.evaluate('!!document.querySelector(".space-bar")'));
     assert.equal(await native.evaluate('!!document.querySelector(".note-body")'), false);
     await closePanel();
+    await page.getByRole('button', { name: noteTitle, exact: true }).waitFor();
   });
+  await check(
+    'workspace routing leaves the fixed sidebar component context unchanged',
+    async () => {
+      const source = await readFile(resolve('src/host/types.ts'), 'utf8');
+      const contextBody = /export interface ViewContext\s*\{([\s\S]*?)^\}/m.exec(source)?.[1];
+      assert.ok(contextBody, 'ViewContext contract was not found');
+      const members = [
+        ...contextBody.matchAll(/^\s*(?:readonly\s+)?([A-Za-z_$][\w$]*)\s*[:(]/gm),
+      ].map((match) => match[1]);
+      assert.deepEqual(members, ['currentSpaceId', 'openView', 'goBack']);
+    },
+  );
 
   // Same packaged sidebar document in a normal tab enables full Playwright UI
   // controls. Native opening/routing/closing was exercised separately above.
-  const sidebar = await context.newPage();
+  let sidebar = await context.newPage();
   await sidebar.setViewportSize({ width: 360, height: 800 });
   await sidebar.goto(`${base}/sidepanel.html`);
   await sidebar.getByLabel('切换 Space').waitFor();
@@ -202,41 +356,68 @@ try {
     await sidebar.getByLabel('切换 Space').selectOption(originalSpace);
     await sidebar.locator('.favorite-row').waitFor();
   });
-  await check('notes update, version history and restore save the current body first', async () => {
-    await sidebar.getByRole('button', { name: '打开便笺视图' }).click();
-    await sidebar.getByRole('button', { name: /Tabvo 验收便笺/ }).click();
-    await sidebar.getByLabel('便笺正文', { exact: true }).fill('第二个版本');
-    await sidebar.getByRole('button', { name: '保存', exact: true }).click();
-    await until(() =>
-      sidebar
-        .locator('.note-status')
-        .innerText()
-        .then((s) => s.includes('已加密保存')),
-    );
-    await sidebar.getByRole('button', { name: '版本历史', exact: true }).click();
-    await sidebar.locator('.history-item').first().waitFor();
-    await sidebar.getByRole('button', { name: '恢复此版本', exact: true }).first().click();
-    await until(() =>
-      sidebar
-        .getByLabel('便笺正文', { exact: true })
-        .inputValue()
-        .then((s) => s === '全局便笺 · local encrypted note'),
-    );
-    await sidebar.getByRole('button', { name: '返回', exact: true }).click();
-  });
-  await check('empty registered component mounts and returns without shell changes', async () => {
-    await sidebar.getByRole('button', { name: '设置', exact: true }).click();
-    await sidebar.getByRole('button', { name: '打开空组件', exact: true }).click();
-    await until(() =>
-      sidebar
-        .locator('.view-heading')
-        .innerText()
-        .then((s) => s.includes('Empty component')),
-    );
-    assert.equal(await sidebar.locator('.view-container').innerText(), '');
-    await sidebar.getByRole('button', { name: '返回', exact: true }).click();
-    await sidebar.getByLabel('切换 Space').waitFor();
-  });
+  await check(
+    'workspace notes update, restore history, and preserve the replaced body',
+    async () => {
+      await page.bringToFront();
+      await page.getByRole('button', { name: noteTitle, exact: true }).click();
+      await page.getByRole('button', { name: '编辑便笺', exact: true }).click();
+      await page.getByLabel('便笺正文', { exact: true }).fill('第二个版本');
+      await page.getByRole('button', { name: '保存', exact: true }).click();
+      await until(() =>
+        page
+          .locator('.note-status')
+          .getAttribute('data-save-status')
+          .then((value) => value === 'saved'),
+      );
+      await page.getByRole('button', { name: '版本历史', exact: true }).click();
+      await page.locator('.history-item').first().waitFor();
+      await page.getByRole('button', { name: '恢复此版本', exact: true }).first().click();
+      await until(() =>
+        page
+          .getByLabel('便笺正文', { exact: true })
+          .inputValue()
+          .then((value) => value === noteBody),
+      );
+      await page.getByRole('button', { name: '版本历史', exact: true }).click();
+      assert.match(await page.locator('.history-item').first().innerText(), /第二个版本/);
+      await page.getByRole('button', { name: '关闭', exact: true }).click();
+      await page.getByRole('button', { name: '完成编辑', exact: true }).click();
+      await page.locator('.note-reader-body').waitFor();
+      await page.getByRole('button', { name: '返回工作台', exact: true }).click();
+    },
+  );
+  await check(
+    'empty registered component mounts in the native host and returns without shell changes',
+    async () => {
+      await sidebar.getByRole('button', { name: '设置', exact: true }).click();
+      await page.getByRole('button', { name: '打开空组件', exact: true }).waitFor();
+      assert.equal(new URL(page.url()).hash, '#settings');
+      // The normal-tab sidebar is only a Playwright fixture. Close it before a
+      // native routing request so it cannot consume the real panel's inbox.
+      await sidebar.close();
+      await page.getByRole('button', { name: '打开空组件', exact: true }).click();
+      native = await attachPanel();
+      await until(() =>
+        native.evaluate(
+          'document.querySelector(".view-heading")?.textContent.includes("Empty component")',
+        ),
+      );
+      assert.equal(
+        await native.evaluate('document.querySelector(".view-container").textContent'),
+        '',
+      );
+      await native.evaluate(
+        `document.querySelector('.view-heading button[aria-label="返回"]').click()`,
+      );
+      await until(() => native.evaluate('!!document.querySelector(".space-bar")'));
+      await closePanel();
+      sidebar = await context.newPage();
+      await sidebar.setViewportSize({ width: 360, height: 800 });
+      await sidebar.goto(`${base}/sidepanel.html`);
+      await sidebar.getByLabel('切换 Space').waitFor();
+    },
+  );
   await check('session preview opens no tabs; restore retains the saved snapshot', async () => {
     await page.bringToFront();
     await page.getByRole('button', { name: '查看与保存会话', exact: true }).click();

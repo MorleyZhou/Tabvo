@@ -107,7 +107,14 @@ IndexedDB 的读写事务提供这一提交/回滚边界；浏览器配额不足
 
 ## 临时状态、保留与恢复限制
 
-业务设置同样存入加密库。`storage.session` 只保存按窗口隔离的短侧边栏路由请求：随机请求 ID、视图 ID、参数（当前主要为便笺 ID）、窗口 ID、时间戳。有效性窗口为 15 秒，消费后删除；侧栏关闭、页面卸载或窗口移除时也尝试清理。15 秒是接收时的有效性检查，不是承诺 15 秒时后台定时清除；未消费的过期请求也可能保留到浏览器会话结束，但不会再激活视图。这里不保存便笺正文、收藏列表或会话快照。[Chrome storage.session](https://developer.chrome.com/docs/extensions/reference/api/storage#property-session)
+业务设置同样存入加密库。`storage.session` 只保存两类扩展内部的临时路由元数据，不保存正文、收藏列表、浏览标签快照或访问凭据：
+
+| 临时记录                           | 内容与用途                                                                                            | 有效性与清理                                                                               |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `tabvo:sidebar-request:<windowId>` | 随机请求 ID、视图 ID、少量参数、窗口 ID、时间戳；把组件列表请求交给同窗口侧栏                         | 接收有效期 15 秒；消费后删除；侧栏关闭或窗口移除时尝试清理                                 |
+| `tabvo:workspace-page:<tabId>`     | 仅 Tabvo 自己工作台的 tab ID、窗口 ID、随机页面 token、更新时间和启动标记；用于从侧栏返回同窗口工作台 | 检索有效期 30 分钟；页面显示、聚焦或路由变化时刷新；页面退出、标签关闭和窗口移除时尝试清理 |
+
+这些时间都是本项目的路由有效性规则，不是浏览器容量或后台定时任务保证。过期判断在接收或检索时进行，过期元数据也可能保留到本次浏览器会话结束，但不会作为有效路由使用。工作台登记不含外部网页 URL 或标题，不能当成浏览历史；登记中的浏览器 tab ID 只在内存型 `storage.session` 使用，不进入 IndexedDB、同步或备份。复用前需要核实目标仍是 Tabvo 工作台，不能仅凭陈旧 tab ID 导航其他网页。实现见 [workspace.ts](../src/platform/workspace.ts)，兼容与复用依据见 [工作台路由说明](WORKSPACE-API-SOURCES.md)。[Chrome storage.session](https://developer.chrome.com/docs/extensions/reference/api/storage#property-session)
 
 不可导出不等于硬件密钥绑定。Tabvo 的设备密钥实际依赖此浏览器配置文件及其存储环境；没有使用系统钥匙串、硬件安全模块或恢复口令。完整配置文件副本、已控制的扩展上下文或操作系统攻击者，不在这一本地加密方案的防护承诺内。MDN 对 `extractable` 的定义仅保证相关 Web Crypto 导出操作受限。[MDN CryptoKey.extractable](https://developer.mozilla.org/en-US/docs/Web/API/CryptoKey/extractable)
 

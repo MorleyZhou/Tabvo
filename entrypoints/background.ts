@@ -3,8 +3,17 @@ import { defineBackground } from 'wxt/utils/define-background';
 import { SIDEBAR_REQUEST_PREFIX, type OptionalPanelApis } from '../src/platform/browser';
 import { createNoteSaveHandler } from '../src/platform/notes';
 import { repository } from '../src/data/repository';
+import { createWorkspaceBroker } from '../src/platform/workspace';
 
 export default defineBackground(() => {
+  const workspace = createWorkspaceBroker();
+  browser.runtime.onMessage.addListener(workspace.handleMessage);
+  browser.tabs.onRemoved.addListener((tabId) => {
+    void workspace.removeTab(tabId).catch(() => undefined);
+  });
+  browser.tabs.onAttached.addListener((tabId, info) => {
+    void workspace.moveTab(tabId, info.newWindowId).catch(() => undefined);
+  });
   // Register synchronously on every service-worker/event-page startup. P0 has
   // no timer, network task or business-data cache. Small note writes are owned
   // by the message event so closing an editor cannot cancel an accepted save.
@@ -18,7 +27,12 @@ export default defineBackground(() => {
 
   browser.commands.onCommand.addListener((command) => {
     if (command === 'open-workspace') {
-      void browser.tabs.create({ url: browser.runtime.getURL('/newtab.html') });
+      void browser.windows
+        .getLastFocused({ windowTypes: ['normal'] })
+        .then((window) => {
+          if (window.id !== undefined) return workspace.open({ kind: 'home' }, window.id);
+        })
+        .catch(() => undefined);
     }
   });
 
@@ -42,5 +56,6 @@ export default defineBackground(() => {
 
   browser.windows.onRemoved.addListener((windowId) => {
     void browser.storage.session.remove(`${SIDEBAR_REQUEST_PREFIX}${windowId}`);
+    void workspace.removeWindow(windowId).catch(() => undefined);
   });
 });

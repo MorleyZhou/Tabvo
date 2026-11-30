@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, GearSix, ShieldCheck } from '@phosphor-icons/react';
 import { renderApp } from '../../src/ui/bootstrap';
-import { useTabvo, useT, notice } from '../../src/ui/store';
+import { useTabvo, useT, notice, act } from '../../src/ui/store';
 import { SidebarController } from '../../src/host/controller';
-import { registry } from '../../src/host/registry';
+import { registry, sidebarEntries } from '../../src/host/registry';
 import { subscribeSidebarRequests, subscribeSidebarResets } from '../../src/platform/browser';
-import { Settings } from '../../src/components/Settings';
+import { Menu } from '../../src/ui/primitives';
+import { openWorkspace } from '../../src/platform/workspace';
 import type { ViewContext } from '../../src/host/types';
 
 function Sidebar() {
@@ -16,7 +17,6 @@ function Sidebar() {
   const currentSpace = useRef('');
   currentSpace.current = snapshot?.settings.currentSpaceId ?? '';
   const [view, setView] = useState({ id: 'favorites', title: '' });
-  const [settings, setSettings] = useState(false);
   const ready = !!snapshot;
   useEffect(() => {
     if (!ready || !container.current) return;
@@ -86,6 +86,16 @@ function Sidebar() {
       )}
       <div className="view-container" ref={container} />
       <footer className="sidebar-footer">
+        <Menu
+          label={t('切换侧栏视图', 'Sidebar components')}
+          actions={sidebarEntries.map((entry) => ({
+            label: entry.title,
+            onSelect: () => {
+              void controller.current?.openView(entry.id);
+            },
+          }))}
+        />
+
         <span>
           <ShieldCheck size={14} />
           {t('只在你的设备上', 'On your device')}
@@ -93,21 +103,11 @@ function Sidebar() {
         <button
           className="icon-button"
           aria-label={t('设置', 'Settings')}
-          onClick={() => setSettings(true)}
+          onClick={() => act(openWorkspace({ kind: 'settings' }))}
         >
           <GearSix size={19} />
         </button>
       </footer>
-      {settings && (
-        <Settings
-          open={settings}
-          onOpenChange={setSettings}
-          onEmpty={() => {
-            setSettings(false);
-            void controller.current?.openView('empty');
-          }}
-        />
-      )}
     </main>
   );
 }

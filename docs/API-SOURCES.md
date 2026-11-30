@@ -14,7 +14,7 @@
 
 **需要修正需求中的一处平台假设：**Firefox 121 并不等于支持扩展 `background.service_worker`。MDN 当前仍标注 Firefox 不支持这一字段；121 的变化是即使同时存在 `service_worker`，事件页面仍能正常启动。Tabvo 分构建输出，不同时放两种后台声明。[MDN background](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/background)
 
-Chrome Side Panel API 本身始于 114，但页面内点击便笺后主动打开所需的 `open()` 始于 116。因此 P0 的 Chromium manifest 设置最低版本 116。`close()` 始于 141，`onOpened` 始于 141，`onClosed` 始于 142。P0 只检测并使用可用的 `onClosed`；不使用不存在的 `toggle()` / `isOpen()`，也不以 `getOptions()` 推断是否已打开。[Chrome Side Panel API](https://developer.chrome.com/docs/extensions/reference/api/sidePanel)
+Chrome Side Panel API 本身始于 114，但页面内“打开侧栏”入口所需的 `open()` 始于 116。因此 P0 的 Chromium manifest 设置最低版本 116。`close()` 始于 141，`onOpened` 始于 141，`onClosed` 始于 142。P0 只检测并使用可用的 `onClosed`；不使用不存在的 `toggle()` / `isOpen()`，也不以 `getOptions()` 推断是否已打开。[Chrome Side Panel API](https://developer.chrome.com/docs/extensions/reference/api/sidePanel)
 
 Firefox 的 `sidebarAction` 支持 `open` / `close` / `toggle` / `isOpen`，但没有与 Chromium 相同的打开、关闭事件。侧边栏文档在关闭时卸载，再次打开重新加载；宿主不保存当前组件路由，重新挂载始终从收藏开始。`open_at_install` 默认 `true`，本项目也显式声明为 `true`。[MDN sidebarAction](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/sidebarAction)、[MDN sidebars](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/user_interface/Sidebars)、[MDN sidebar_action](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/sidebar_action)
 
@@ -34,13 +34,17 @@ WXT 用同一入口生成各浏览器 manifest，并支持 `manifest({browser})`
 
 必需权限只有 `storage`、`activeTab`、`search`，以及 Chromium 专用 `sidePanel`。`favicon` 未使用，因此不声明；P0 没有定时任务，因此也不声明 `alarms`；没有注入脚本，不声明 `scripting`；没有主机访问授权、实时标签列表、历史与书签来源。P1 有实际调用点时再声明其可选权限与端点范围。
 
+## 工作台与侧栏的职责
+
+用户最新纠正与本地 `Tabvo.fig` 的 03/05A 注释一致：正文在工作台阅读和编辑；侧栏只显示收藏网页、组件入口或组件条目列表。便笺侧栏只有标题与更新时间，不含正文预览或编辑器。工作台卡片与侧栏条目都指向工作台指定便笺；侧栏路由不能被解释为正文路由。此为产品交互约定，不是浏览器 API 限制，证据及几何规格见 [DESIGN.md](DESIGN.md)。工作台固定路由、同窗口复用、临时登记验证和对应官方 API 依据见 [工作台路由与复用](WORKSPACE-API-SOURCES.md)。
+
 ## 本地加密与后台生命周期
 
 本地主副本为 `tabvo-vault` IndexedDB。Web Crypto 生成 AES-256-GCM `extractable:false` 设备密钥，以 CryptoKey 结构存入本机独立 store；每条业务记录在打开写事务前完成加密，独立 12 字节随机 IV，128 位标签，AAD 包含库名、版本、Space 与记录标识。AAD 不匹配或密文被篡改会导致解密失败。设备密钥仍依赖浏览器配置文件及设备安全；不可导出不等于能抵御已经控制本机或扩展上下文的攻击者。[MDN generateKey](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/generateKey)、[MDN AesGcmParams](https://developer.mozilla.org/en-US/docs/Web/API/AesGcmParams)
 
 IndexedDB 事务没有待处理请求时可自动提交，所以加密不能放在一个已打开但空闲的写事务里等待。Tabvo 先加密，再在单个写事务内对 revision 做 CAS 校验并原子提交记录。[MDN IndexedDB terminology](https://developer.mozilla.org/en-US/docs/Web/API/IndexedDB_API/Basic_Terminology)
 
-Chrome 后台可能在约 30 秒空闲、单次事件处理超 5 分钟等条件下终止。P0 后台同步注册事件监听器，不缓存业务数据、不用轮询保活、不依赖后台计时器。UI 直接读加密库；便笺编辑事件立即发送有界的保存消息，由后台事件串行提交，以免关闭侧栏时页面内的延时保存被取消。跨页面侧边栏请求只在 `storage.session` 中保留少量路由标识，带窗口 ID 与 15 秒逻辑有效期，消费、关闭页面或窗口时删除，不是业务数据副本。[Chrome service worker lifecycle](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle)
+Chrome 后台可能在约 30 秒空闲、单次事件处理超 5 分钟等条件下终止。P0 后台同步注册事件监听器，不缓存长期业务副本，也不用后台计时器承载持久任务或轮询保活。工作台 broker 内的 400ms 握手超时和短暂启动等待只是当前事件内的有界请求期限，不是周期任务、`alarms` 调度或后台持续存活保证。UI 直接读加密库；便笺编辑事件立即发送有界的保存消息，由后台事件串行提交，以免关闭工作台标签页时页面内的延时保存被取消。跨页面侧边栏请求在 `storage.session` 中保留少量路由标识，带窗口 ID 与 15 秒逻辑有效期；工作台另登记自身页面 ID、窗口与随机 token，检索有效期为 30 分钟。两类都是本机临时路由元数据，按事件与检索清理，不是业务数据副本或实时标签列表。[Chrome service worker lifecycle](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle)
 
 便笺保存的后台消息监听器采用显式 `return true` 与提交后的 `sendResponse`，不用较新 Chrome 才逐步支持的 Promise 返回形式。请求带独立 ID，错误不会被当成成功；发送页面关闭不取消已经接受的数据库写入。后台只序列化正在处理的消息，不把明文写入 `chrome.storage`。浏览器崩溃、强制终止整个进程或设备断电仍不能保证未提交输入持久化；UI 只有收到提交确认才显示“已加密保存”。[Chrome Message passing](https://developer.chrome.com/docs/extensions/develop/concepts/messaging)
 
