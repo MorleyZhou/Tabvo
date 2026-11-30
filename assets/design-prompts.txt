@@ -1,0 +1,25 @@
+Tabvo — sidebar identity design prompts
+
+Method: built-in image generation followed by native SVG geometry and outlined lettering.
+
+INITIAL SIDEBAR DESIGN
+
+Use case: logo-brand. Create a fresh visual identity for the browser new-tab workspace brand exactly "Tabvo" (capital T followed by lowercase a b v o, five letters, exact spelling).
+This is a calm, private, account-free local workspace: a left vertical sidebar organizes Spaces, pinned items and temporary items, with a command panel. The feel is warm, clean, orderly and readily at hand. No advertising, telemetry or server connection. This is a NEW SIDEBAR direction, with no letter-T mark and no folded corner.
+Primary horizontal logo only: a bold abstract geometric sidebar/workspace symbol on the left, and a refined "Tabvo" wordmark on the right, on a perfectly flat warm-paper background #F7F2E9. Generous margins, quiet balance.
+The symbol is specified: a tall narrow charcoal rounded vertical sidebar on the LEFT containing exactly THREE short rounded horizontal bars stacked vertically at generous equal intervals. Two bars are warm paper white; one active bar (the middle bar) is coral orange. To its RIGHT is a generous completely EMPTY warm-paper content area. The whole symbol should read as an open sidebar/workspace, preferably one compact softly rounded rectangle silhouette with the dark sidebar giving structure and a restrained charcoal boundary defining the empty right pane. No horizontal top toolbar, no tabs across the top, no window-control dots, no grids, no text in the symbol, no content lines in the right pane.
+Make the sidebar broad enough for all three rounded bars to be visible at 16px, but still distinctly tall and narrow. Keep all geometry simple, thick, and optically clear. The right empty pane is essential and must take more than half the total width. Avoid thin hairlines or intricate dashboard detail. The three bars remain legible when the orange changes to monochrome. Do not make a T, cross or plus-shaped cutout; do not copy Arc's arc-shaped gradient logo.
+Palette ONLY: warm paper #F7F2E9 as the main light color, charcoal #1F2430 for structure and all wordmark lettering, coral orange #FF6A4D only for one small active horizontal bar. The coral is a restrained accent, not a large filled pane.
+Typography: exact "Tabvo", warm clean humanist/geometric sans-serif, medium weight and clear lowercase letterforms, balanced kerning, open counters. Not heavy extra-bold, not futuristic, playful, gaming or bank-like. Cap height about 60% of symbol height, centered optically beside it.
+Strictly flat vector-logo design: crisp uniform solid fills, no gradients, no shadows, no 3D, no bevels, no metal, no lighting, no texture, no slogans, no additional words, no captions, no watermark, no hardware mockups.
+
+PROPORTION REFINEMENT
+
+Edit the supplied Tabvo sidebar logo. Preserve the exact wordmark "Tabvo", its warm rounded sans-serif letterforms, the graphite/coral/warm-paper palette, and the clean horizontal symbol-left/wordmark-right arrangement.
+Change only the symbol proportions to improve a 16px extension icon: make the overall rounded workspace outline close to SQUARE, not a wide landscape rectangle. The LEFT charcoal sidebar should occupy roughly 34–37% of the square width and run almost the full height, so it reads as a tall narrow rounded sidebar. It contains exactly THREE short rounded horizontal bars, equally spaced vertically; the middle is coral orange, the top and bottom warm paper white. Use generous capsule dimensions and large clear gaps, so all three bars can be distinguished at 16px. The RIGHT content pane must remain completely blank warm paper white and occupy more than half of the width, bounded by a continuous simple charcoal border of moderate thickness, not a hairline. No top title bar, no browser dots, no tabs, no added interface details.
+The symbol should be one coherent flat rounded-square workspace, not floating cards. Do not create a letter T, any cross or plus symbol, a folded corner, or Arc's curved logo.
+Keep the active coral bar as the only small color accent. Exact flat solid colors only: paper #F7F2E9, charcoal #1F2430, coral #FF6A4D. Eliminate shading, gradients, texture, shadows, 3D and metallic effects. Calm generous spacing, one primary logo only, no additional text, labels, slogans or watermark.
+
+VECTOR FINISH
+
+Use exactly #F7F2E9 warm paper, #1F2430 charcoal and #FF6A4D coral. One square workspace silhouette, tall left sidebar with three 128x64 rounded Space bars, one coral active middle item, empty right pane wider than half of the icon. Preserve all three bars as transparent cutouts in the monochrome version. Native outlined paths only, no live fonts, embedded bitmaps, gradients, shadows, lighting or extra symbols. No T, cross or plus inside the graphical mark.

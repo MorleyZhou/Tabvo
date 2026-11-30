@@ -1,0 +1,10 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title">
+  <title id="title">Tabvo sidebar symbol</title>
+  <desc>Tabvo sidebar identity. Three rounded Space items inside a left sidebar, beside an empty content pane. Flat vector artwork and outlined lettering.</desc>
+  <g transform="translate(64.000000000 64.000000000) scale(1.750000000)">
+    <path d="M 80 0 H 432 A 80 80 0 0 1 512 80 V 432 A 80 80 0 0 1 432 512 H 80 A 80 80 0 0 1 0 432 V 80 A 80 80 0 0 1 80 0 Z" fill="#1F2430" />
+    <path d="M 80 0 H 432 A 80 80 0 0 1 512 80 V 432 A 80 80 0 0 1 432 512 H 80 A 80 80 0 0 1 0 432 V 80 A 80 80 0 0 1 80 0 Z M 204 32 H 432 A 48 48 0 0 1 480 80 V 432 A 48 48 0 0 1 432 480 H 204 A 12 12 0 0 1 192 468 V 44 A 12 12 0 0 1 204 32 Z M 64 96 H 128 A 32 32 0 0 1 160 128 A 32 32 0 0 1 128 160 H 64 A 32 32 0 0 1 32 128 A 32 32 0 0 1 64 96 Z M 64 224 H 128 A 32 32 0 0 1 160 256 A 32 32 0 0 1 128 288 H 64 A 32 32 0 0 1 32 256 A 32 32 0 0 1 64 224 Z M 64 352 H 128 A 32 32 0 0 1 160 384 A 32 32 0 0 1 128 416 H 64 A 32 32 0 0 1 32 384 A 32 32 0 0 1 64 352 Z" fill="#F7F2E9" fill-rule="evenodd" />
+    <path d="M 64 224 H 128 A 32 32 0 0 1 160 256 A 32 32 0 0 1 128 288 H 64 A 32 32 0 0 1 32 256 A 32 32 0 0 1 64 224 Z" fill="#FF6A4D" />
+  </g>
+</svg>

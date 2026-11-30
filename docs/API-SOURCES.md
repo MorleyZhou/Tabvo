@@ -1,0 +1,57 @@
+# Tabvo P0：API 依据与兼容性
+
+核对日期：2026-11-30。下列链接是官方文档；产品自身的容量上限来自本项目需求，不冒称浏览器平台上限。本文只描述 P0，不承诺已实现 P1/P2。
+
+## 浏览器构建
+
+| 项目       | Chrome / Edge 构建                  | Firefox 构建                         | 依据                                                                                                                                                                                                                                                                                                                      |
+| ---------- | ----------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 扩展模型   | Manifest V3                         | Manifest V3                          | [Chrome MV3](https://developer.chrome.com/docs/extensions/develop/migrate/what-is-mv3)、[MDN manifest](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json)                                                                                                                              |
+| 后台入口   | `background.service_worker`         | `background.scripts` 事件页面        | [MDN background](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/background)                                                                                                                                                                                                         |
+| 侧边栏声明 | `side_panel`，需要 `sidePanel` 权限 | `sidebar_action`，不增加侧边栏权限   | [Chrome Side Panel](https://developer.chrome.com/docs/extensions/reference/api/sidePanel)、[MDN sidebar_action](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/sidebar_action)、[Edge sidebar](https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/sidebar) |
+| 打开侧边栏 | `sidePanel.open({windowId})`        | `sidebarAction.open()`               | [Chrome API](https://developer.chrome.com/docs/extensions/reference/api/sidePanel)、[MDN open](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/sidebarAction/open)                                                                                                                             |
+| 扩展 ID    | 不包含 Gecko 设置                   | `browser_specific_settings.gecko.id` | [MDN browser_specific_settings](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/browser_specific_settings)                                                                                                                                                                           |
+
+**需要修正需求中的一处平台假设：**Firefox 121 并不等于支持扩展 `background.service_worker`。MDN 当前仍标注 Firefox 不支持这一字段；121 的变化是即使同时存在 `service_worker`，事件页面仍能正常启动。Tabvo 分构建输出，不同时放两种后台声明。[MDN background](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/background)
+
+Chrome Side Panel API 本身始于 114，但页面内点击便笺后主动打开所需的 `open()` 始于 116。因此 P0 的 Chromium manifest 设置最低版本 116。`close()` 始于 141，`onOpened` 始于 141，`onClosed` 始于 142。P0 只检测并使用可用的 `onClosed`；不使用不存在的 `toggle()` / `isOpen()`，也不以 `getOptions()` 推断是否已打开。[Chrome Side Panel API](https://developer.chrome.com/docs/extensions/reference/api/sidePanel)
+
+Firefox 的 `sidebarAction` 支持 `open` / `close` / `toggle` / `isOpen`，但没有与 Chromium 相同的打开、关闭事件。侧边栏文档在关闭时卸载，再次打开重新加载；宿主不保存当前组件路由，重新挂载始终从收藏开始。`open_at_install` 默认 `true`，本项目也显式声明为 `true`。[MDN sidebarAction](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/sidebarAction)、[MDN sidebars](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/user_interface/Sidebars)、[MDN sidebar_action](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/sidebar_action)
+
+Edge 官方支持 `chrome.sidePanel`。版本及具体系统上的侧边栏 UI 可能不同，Tabvo 运行时检测 `open()`；缺少 API 时显示错误，不把普通扩展页面伪装成原生侧边栏。当前环境中的实机支持情况见验收记录。[Microsoft Learn](https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/sidebar)
+
+WXT 用同一入口生成各浏览器 manifest，并支持 `manifest({browser})`、MV3 配置以及 `build:manifestGenerated` hook。本项目锁定 MV3，检查构建产物以确认后台与侧边栏字段分离。[WXT Entrypoints](https://wxt.dev/guide/essentials/entrypoints)、[WXT Manifest](https://wxt.dev/guide/essentials/config/manifest)、[WXT Hooks](https://wxt.dev/guide/essentials/config/hooks)
+
+## 用户手势、权限与会话
+
+- `sidePanel.open`、Firefox `sidebarAction.open`、`permissions.request` 必须由用户动作触发。Firefox 明确说明：在处理器里等待 Promise 后，会丢失用户动作资格。因此 UI 挂载时预读窗口 ID；点击时先同步调用打开 API，再异步写入路由请求。会话按钮也先调用权限申请，授权后重新 `contains()` 检查再读窗口标签；不缓存授权状态。[Chrome permissions](https://developer.chrome.com/docs/extensions/reference/api/permissions)、[MDN User actions](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/User_actions)
+- 创建、导航标签不要求 `tabs` 权限；读取非当前授权页的 URL、标题等敏感字段需要 `tabs` 或对应主机授权。快速添加仅依赖点击扩展按钮获得的 `activeTab`；保存当前窗口才申请可选 `tabs`。[Chrome tabs](https://developer.chrome.com/docs/extensions/reference/api/tabs)、[Chrome activeTab](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab)
+- `tabGroups` 是可选权限，用于会话的组标题、颜色。浏览器支持原生组 API 时，保存窗口时与 `tabs` 一起申请；恢复带组元数据的会话时只申请 `tabGroups`，拒绝则报告名称/颜色降级，不阻止页面恢复。MDN 兼容数据标注 Firefox 从 139 支持 `tabGroups`；较旧 Firefox 无原生组 API，恢复保留顺序并显示降级说明。创建浏览器组用 `tabs.group`，组元数据用 `tabGroups`。持久化只存 Tabvo 自己生成的组 UUID。[Chrome tabGroups](https://developer.chrome.com/docs/extensions/reference/api/tabGroups)、[MDN tabGroups](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/tabGroups)、[MDN 兼容数据](https://github.com/mdn/browser-compat-data/blob/main/webextensions/api/tabGroups.json)
+- 可选权限未授予时，Chromium 的 `tabGroups` 命名空间可能尚不存在（已在独立 Chromium 159.0.8154.6 配置文件实测）。因此不能用“命名空间不存在”判断浏览器不支持：Chromium 基线已支持；Firefox 在 UI 挂载时通过 `runtime.getBrowserInfo()` 预读版本能力，139+ 的保存按钮才申请该可选权限。授权状态本身仍在实际使用前重新检查。[MDN getBrowserInfo](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/runtime/getBrowserInfo)
+- 保护页、文件页、可执行 URL 不保证能跨浏览器恢复。P0 只保存 HTTP(S)、安全的 `about:blank` 与规范化的 `about:newtab`；遇到其他页整次拒绝并提示，不静默漏掉标签。Tabvo 自己的新标签页映射为 `about:newtab`。这是产品边界，不是声称所有浏览器都禁止所有内部 URL。
+- 会话预览不调用 `tabs.create`。确认恢复后每批最多 10 个、全部 `active:false`，会话记录保留；打开失败会明确报告已打开数量。当前 Space 的快照指当前 Space 的**收藏网址**，不意味着 Space 隔离或拥有浏览器活动标签。
+- 搜索提交使用浏览器默认搜索服务：Chromium `search.query({text})`，Firefox `search.search({query})`。不抢占地址栏或 Ctrl/Cmd+T。[Chrome search](https://developer.chrome.com/docs/extensions/reference/api/search)、[MDN search.search](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/search/search)
+
+必需权限只有 `storage`、`activeTab`、`search`，以及 Chromium 专用 `sidePanel`。`favicon` 未使用，因此不声明；P0 没有定时任务，因此也不声明 `alarms`；没有注入脚本，不声明 `scripting`；没有主机访问授权、实时标签列表、历史与书签来源。P1 有实际调用点时再声明其可选权限与端点范围。
+
+## 本地加密与后台生命周期
+
+本地主副本为 `tabvo-vault` IndexedDB。Web Crypto 生成 AES-256-GCM `extractable:false` 设备密钥，以 CryptoKey 结构存入本机独立 store；每条业务记录在打开写事务前完成加密，独立 12 字节随机 IV，128 位标签，AAD 包含库名、版本、Space 与记录标识。AAD 不匹配或密文被篡改会导致解密失败。设备密钥仍依赖浏览器配置文件及设备安全；不可导出不等于能抵御已经控制本机或扩展上下文的攻击者。[MDN generateKey](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/generateKey)、[MDN AesGcmParams](https://developer.mozilla.org/en-US/docs/Web/API/AesGcmParams)
+
+IndexedDB 事务没有待处理请求时可自动提交，所以加密不能放在一个已打开但空闲的写事务里等待。Tabvo 先加密，再在单个写事务内对 revision 做 CAS 校验并原子提交记录。[MDN IndexedDB terminology](https://developer.mozilla.org/en-US/docs/Web/API/IndexedDB_API/Basic_Terminology)
+
+Chrome 后台可能在约 30 秒空闲、单次事件处理超 5 分钟等条件下终止。P0 后台同步注册事件监听器，不缓存业务数据、不用轮询保活、不依赖后台计时器。UI 直接读加密库；便笺编辑事件立即发送有界的保存消息，由后台事件串行提交，以免关闭侧栏时页面内的延时保存被取消。跨页面侧边栏请求只在 `storage.session` 中保留少量路由标识，带窗口 ID 与 15 秒逻辑有效期，消费、关闭页面或窗口时删除，不是业务数据副本。[Chrome service worker lifecycle](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle)
+
+便笺保存的后台消息监听器采用显式 `return true` 与提交后的 `sendResponse`，不用较新 Chrome 才逐步支持的 Promise 返回形式。请求带独立 ID，错误不会被当成成功；发送页面关闭不取消已经接受的数据库写入。后台只序列化正在处理的消息，不把明文写入 `chrome.storage`。浏览器崩溃、强制终止整个进程或设备断电仍不能保证未提交输入持久化；UI 只有收到提交确认才显示“已加密保存”。[Chrome Message passing](https://developer.chrome.com/docs/extensions/develop/concepts/messaging)
+
+便笺历史与会话的各项大小、数量上限，都是用户给定的 Tabvo 产品约束；不宣称为 IndexedDB、Chrome 或 Firefox 的平台配额。P0 不实现云端信封、密码派生、同步、备份，因此不会提前启用其网络权限。
+
+## 商店声明与未核实项
+
+Firefox 新扩展提交 AMO 自 2025-11-03 起需要数据收集声明，故 Firefox 包包含 `gecko.data_collection_permissions.required: ['none']`。此声明对应 P0 无厂商数据收集；用户主动打开收藏、搜索属于用户请求的浏览器网络操作。未来新增同步、RSS 等须重新核对商店披露。[MDN browser_specific_settings](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/browser_specific_settings)
+
+P0 没有完成 Chrome Web Store、Edge Add-ons、AMO 上架审核；`tabvo@tabvo.local` 是本项目确定的开发 ID，未核实商店名称/ID占用。当前日期为 2026-11-30，提示词中“Arc 已于 2026-12-22 停运”属于未来日期陈述，未作已发生事实使用，也与本项目实现无关。P1/P2 所列未来版本 API、网盘授权、同步端点、备份目录能力尚不属于本阶段核实与承诺范围。
+
+Arc 官网公告已核实：计划于 2026-12-22 停运；截至本次客户端日期 2026-11-30 仍属于未来计划，不能写作已停运。本项目只借组织方式，沿用 Tabvo 自有品牌。[Arc 官网公告](https://arc.net/)
+
+依赖已锁在 package-lock.json。安装的 Vite 8.4.0 在其 package.json 声明 Node `^20.19.0 || >=22.12.0`，结合项目 Node 22 基线，将本项目实际 engines 收紧为 `>=22.12.0`，避免误报支持 Node 22.0。[Vite 官方入门要求](https://vite.dev/guide/)

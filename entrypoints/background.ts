@@ -1,0 +1,46 @@
+import { browser } from 'wxt/browser';
+import { defineBackground } from 'wxt/utils/define-background';
+import { SIDEBAR_REQUEST_PREFIX, type OptionalPanelApis } from '../src/platform/browser';
+import { createNoteSaveHandler } from '../src/platform/notes';
+import { repository } from '../src/data/repository';
+
+export default defineBackground(() => {
+  // Register synchronously on every service-worker/event-page startup. P0 has
+  // no timer, network task or business-data cache. Small note writes are owned
+  // by the message event so closing an editor cannot cancel an accepted save.
+  browser.runtime.onMessage.addListener(
+    createNoteSaveHandler(
+      (noteId, patch) => repository.updateNote(noteId, patch),
+      browser.runtime.id,
+      browser.runtime.getURL('/'),
+    ),
+  );
+
+  browser.commands.onCommand.addListener((command) => {
+    if (command === 'open-workspace') {
+      void browser.tabs.create({ url: browser.runtime.getURL('/newtab.html') });
+    }
+  });
+
+  const panel = (browser as unknown as OptionalPanelApis).sidePanel;
+  // Available in newer Chromium builds only; older builds discard the sidebar
+  // document on close, whose host starts in favorites on its next mount.
+  panel?.onClosed?.addListener(({ windowId }) => {
+    const createdAt = Date.now();
+    const key = `${SIDEBAR_REQUEST_PREFIX}${windowId}`;
+    void browser.storage.session
+      .get(key)
+      .then((items) => {
+        const pending = items[key] as { createdAt?: number } | undefined;
+        if ((pending?.createdAt ?? 0) <= createdAt) return browser.storage.session.remove(key);
+      })
+      .catch(() => undefined);
+    void browser.runtime
+      .sendMessage({ type: 'tabvo:sidebar-reset', windowId, createdAt })
+      .catch(() => undefined);
+  });
+
+  browser.windows.onRemoved.addListener((windowId) => {
+    void browser.storage.session.remove(`${SIDEBAR_REQUEST_PREFIX}${windowId}`);
+  });
+});
