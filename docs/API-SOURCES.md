@@ -1,6 +1,6 @@
 # Tabvo P0：API 依据与兼容性
 
-核对日期：2026-11-30。下列链接是官方文档；产品自身的容量上限来自本项目需求，不冒称浏览器平台上限。本文只描述 P0，不承诺已实现 P1/P2。
+首次核对：2026-11-30；搜索导航与工作台路由补核对：2026-12-01。下列链接是官方文档；产品自身的容量上限来自本项目需求，不冒称浏览器平台上限。本文只描述 P0，不承诺已实现 P1/P2。
 
 ## 浏览器构建
 
@@ -30,7 +30,7 @@ WXT 用同一入口生成各浏览器 manifest，并支持 `manifest({browser})`
 - 可选权限未授予时，Chromium 的 `tabGroups` 命名空间可能尚不存在（已在独立 Chromium 159.0.8154.6 配置文件实测）。因此不能用“命名空间不存在”判断浏览器不支持：Chromium 基线已支持；Firefox 在 UI 挂载时通过 `runtime.getBrowserInfo()` 预读版本能力，139+ 的保存按钮才申请该可选权限。授权状态本身仍在实际使用前重新检查。[MDN getBrowserInfo](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/runtime/getBrowserInfo)
 - 保护页、文件页、可执行 URL 不保证能跨浏览器恢复。P0 只保存 HTTP(S)、安全的 `about:blank` 与规范化的 `about:newtab`；遇到其他页整次拒绝并提示，不静默漏掉标签。Tabvo 自己的新标签页映射为 `about:newtab`。这是产品边界，不是声称所有浏览器都禁止所有内部 URL。
 - 会话预览不调用 `tabs.create`。确认恢复后每批最多 10 个、全部 `active:false`，会话记录保留；打开失败会明确报告已打开数量。当前 Space 的快照指当前 Space 的**收藏网址**，不意味着 Space 隔离或拥有浏览器活动标签。
-- 搜索提交使用浏览器默认搜索服务：Chromium `search.query({text})`，Firefox `search.search({query})`。不抢占地址栏或 Ctrl/Cmd+T。[Chrome search](https://developer.chrome.com/docs/extensions/reference/api/search)、[MDN search.search](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/search/search)
+- 首页搜索显式使用用户选择的 DuckDuckGo、Google 或 Bing，由本地白名单构造搜索导航 URL 后通过 `location.assign` 在当前工作台标签导航；不会抓取搜索结果，也不改变浏览器全局默认引擎。完整 HTTP(S) 地址在本页直接导航；含账号/密码或无效的此类地址明确拒绝，不降级成搜索查询。其他 scheme 只作为编码查询文本进入 HTTPS 搜索引擎，不直接执行。导航使用 `Location.assign`，查询值通过 `URLSearchParams.set` 放入参数；`URL.username` 等字段用于检查URL内嵌凭据。此拒绝策略属于Tabvo产品约束，不声称浏览器默认拒绝这些URL。[MDN Location.assign](https://developer.mozilla.org/en-US/docs/Web/API/Location/assign)、[MDN URLSearchParams.set](https://developer.mozilla.org/en-US/docs/Web/API/URLSearchParams/set)、[MDN URL.username](https://developer.mozilla.org/en-US/docs/Web/API/URL/username) 只有未传显式引擎的旧兼容入口才使用 Chromium `search.query({text})` 或 Firefox `search.search({query})`。不抢占地址栏或 Ctrl/Cmd+T。[Chrome search](https://developer.chrome.com/docs/extensions/reference/api/search)、[MDN search.search](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/search/search)
 
 必需权限只有 `storage`、`activeTab`、`search`，以及 Chromium 专用 `sidePanel`。`favicon` 未使用，因此不声明；P0 没有定时任务，因此也不声明 `alarms`；没有注入脚本，不声明 `scripting`；没有主机访问授权、实时标签列表、历史与书签来源。P1 有实际调用点时再声明其可选权限与端点范围。
 

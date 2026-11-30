@@ -31,6 +31,85 @@ async function until(callback, message = 'Condition not met') {
 async function has(locator) {
   return (await locator.count()) > 0 && (await locator.first().isVisible());
 }
+async function workspaceMenu(page, name) {
+  await page.bringToFront();
+  await page
+    .getByLabel('工作台网格', { exact: true })
+    .click({ button: 'right', position: { x: 4, y: 4 } });
+  await page.getByRole('menuitem', { name, exact: true }).click();
+}
+async function encryptedSettings(page) {
+  return page.evaluate(async () => {
+    const database = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('tabvo-vault');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      const record = await new Promise((resolve, reject) => {
+        const request = database
+          .transaction('records', 'readonly')
+          .objectStore('records')
+          .get('settings:settings');
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      return {
+        iv: Array.from(record.iv),
+        ciphertext: Array.from(new Uint8Array(record.ciphertext)),
+      };
+    } finally {
+      database.close();
+    }
+  });
+}
+async function holdVault(context, base) {
+  const holder = await context.newPage();
+  await holder.goto(`${base}/options.html`);
+  await holder.getByLabel('界面语言', { exact: true }).waitFor();
+  await holder.evaluate(async () => {
+    const database = await new Promise((resolve, reject) => {
+      const open = indexedDB.open('tabvo-vault');
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    const transaction = database.transaction(['records', 'meta'], 'readwrite');
+    let holding = true;
+    const released = new Promise((resolve, reject) => {
+      transaction.oncomplete = () => {
+        database.close();
+        resolve();
+      };
+      transaction.onabort = () => {
+        database.close();
+        reject(transaction.error ?? new Error('Test lock aborted'));
+      };
+    });
+    window.__tabvoGridReviewRelease = () => {
+      holding = false;
+      return released;
+    };
+    await new Promise((resolve) => {
+      let first = true;
+      function pump() {
+        const request = transaction.objectStore('meta').get('__grid_review_lock__');
+        request.onsuccess = () => {
+          if (first) {
+            first = false;
+            resolve();
+          }
+          if (holding) pump();
+        };
+      }
+      pump();
+    });
+  });
+  return async () => {
+    await holder.evaluate(() => window.__tabvoGridReviewRelease());
+    await holder.close();
+  };
+}
+
 try {
   const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
   const extensionId = new URL(worker.url()).host;
@@ -101,18 +180,415 @@ try {
 
   await page.goto(`${base}/newtab.html`);
   await page.getByRole('button', { name: '新建便笺', exact: true }).waitFor();
-  await check('new tab contains components and no favorite URLs', async () => {
-    assert.equal(await page.locator('.favorite-row').count(), 0);
-    await page.getByRole('button', { name: '查看与保存会话' }).waitFor();
-    await until(() =>
-      page
-        .getByRole('button', { name: '个人空间' })
-        .count()
-        .then((n) => n > 0),
-    );
-    await page.waitForTimeout(250);
-    await page.screenshot({ path: 'test-results/newtab.png' });
-  });
+  await check(
+    'home contains only clock, search, and notes without browser chrome or extra cards',
+    async () => {
+      assert.equal(await page.locator('.favorite-row').count(), 0);
+      assert.equal(
+        await page
+          .locator('.workbench-header, .workbench-footer, .command-card, .sessions-card')
+          .count(),
+        0,
+      );
+      await page.getByLabel('工作台网格', { exact: true }).waitFor();
+      assert.deepEqual(
+        await page
+          .locator('[data-widget-id]')
+          .evaluateAll((items) => items.map((item) => item.dataset.widgetId).sort()),
+        ['clock', 'notes', 'search'],
+      );
+      assert.equal(await page.getByRole('button', { name: '搜索', exact: true }).count(), 0);
+      assert.equal(
+        await page.locator('[data-widget-id="search"] button[type="submit"]').count(),
+        0,
+      );
+      await page.waitForTimeout(150);
+      await page.screenshot({ path: 'test-results/newtab.png' });
+    },
+  );
+  await check(
+    'the workbench grid fills large and narrow viewports without persisting responsive projection',
+    async () => {
+      const before = await encryptedSettings(page);
+      for (const viewport of [
+        { width: 1637, height: 1315 },
+        { width: 1280, height: 880 },
+        { width: 390, height: 844 },
+      ]) {
+        await page.setViewportSize(viewport);
+        await page.waitForTimeout(150);
+        const geometry = await page.getByLabel('工作台网格', { exact: true }).evaluate((grid) => {
+          const bounds = grid.getBoundingClientRect();
+          return {
+            x: bounds.x,
+            y: bounds.y,
+            width: bounds.width,
+            height: bounds.height,
+            viewportWidth: innerWidth,
+            viewportHeight: innerHeight,
+            documentWidth: document.documentElement.scrollWidth,
+            documentHeight: document.documentElement.scrollHeight,
+            widgets: Array.from(grid.querySelectorAll('[data-widget-id]')).map((item) => {
+              const rect = item.getBoundingClientRect();
+              return {
+                id: item.dataset.widgetId,
+                left: rect.left,
+                right: rect.right,
+                top: rect.top,
+                bottom: rect.bottom,
+              };
+            }),
+          };
+        });
+        assert.ok(
+          Math.abs(geometry.width - viewport.width) <= 1,
+          'Grid spans the viewport rather than a centered maximum width',
+        );
+        assert.ok(Math.abs(geometry.x) <= 1 && Math.abs(geometry.y) <= 1);
+        assert.ok(geometry.height >= viewport.height - 1);
+        assert.ok(geometry.documentWidth <= viewport.width + 1, 'No horizontal document overflow');
+        if (viewport.width >= 1280)
+          assert.ok(
+            geometry.documentHeight <= viewport.height + 1,
+            'Wide workbench fits the requested viewport',
+          );
+        for (const widget of geometry.widgets)
+          assert.ok(
+            widget.left >= 0 && widget.right <= viewport.width + 1,
+            `${widget.id} stays within horizontal bounds`,
+          );
+        for (const [index, first] of geometry.widgets.entries())
+          for (const second of geometry.widgets.slice(index + 1)) {
+            assert.equal(
+              first.left < second.right - 1 &&
+                first.right > second.left + 1 &&
+                first.top < second.bottom - 1 &&
+                first.bottom > second.top + 1,
+              false,
+              'Responsive cards do not overlap',
+            );
+          }
+        if (viewport.width === 1280) {
+          const reference = {
+            clock: { left: 384, top: 48, width: 512, height: 144 },
+            search: { left: 384, top: 208, width: 512, height: 144 },
+            notes: { left: 912, top: 208, width: 336, height: 144 },
+          };
+          for (const widget of geometry.widgets) {
+            const expected = reference[widget.id];
+            assert.ok(
+              Math.abs(widget.left - expected.left) <= 1 &&
+                Math.abs(widget.top - expected.top) <= 1 &&
+                Math.abs(widget.right - widget.left - expected.width) <= 1 &&
+                Math.abs(widget.bottom - widget.top - expected.height) <= 1,
+              `${widget.id} matches the design slot at 1280 × 880`,
+            );
+          }
+          const search = await page.locator('.search-widget').boundingBox();
+          assert.ok(
+            Math.abs(search.x - 384) <= 1 &&
+              Math.abs(search.y - 254) <= 1 &&
+              Math.abs(search.height - 52) <= 1,
+            'Search form matches the reference inside its slot',
+          );
+        }
+        if (viewport.width === 1637)
+          await page.screenshot({ path: 'test-results/newtab-grid-1637.png' });
+      }
+      assert.deepEqual(
+        await encryptedSettings(page),
+        before,
+        'Responsive projection must not write a new canonical layout',
+      );
+      await page.setViewportSize({ width: 1280, height: 880 });
+    },
+  );
+  await check(
+    'loading grids cannot be edited and pending engine changes cannot submit an older engine',
+    async () => {
+      const release = await holdVault(context, base);
+      const loading = await context.newPage();
+      await loading.goto(`${base}/newtab.html`);
+      await loading.getByLabel('工作台网格', { exact: true }).waitFor();
+      assert.equal(
+        await loading.getByRole('button', { name: '搜索引擎', exact: true }).isDisabled(),
+        true,
+      );
+      assert.equal(
+        await loading
+          .getByLabel('工作台网格', { exact: true })
+          .evaluate((element) => element.inert),
+        true,
+        'The browser blocks input to the entire grid before the snapshot is available',
+      );
+      assert.equal(await loading.locator('.workspace-grid.is-editing').count(), 0);
+      assert.equal(await loading.getByRole('button', { name: '完成', exact: true }).count(), 0);
+      await loading.close();
+      await page.bringToFront();
+      await page.getByLabel('搜索网页', { exact: true }).fill('等待引擎保存时禁止搜索');
+      await page.route('https://www.google.com/search**', (route) =>
+        route.fulfill({
+          contentType: 'text/html',
+          body: '<!doctype html><title>Unexpected old engine</title>',
+        }),
+      );
+      await page.getByRole('button', { name: '搜索引擎', exact: true }).click();
+      await page.getByRole('menuitemradio', { name: 'Bing', exact: true }).click();
+      const before = page.url();
+      assert.equal(
+        await page.getByRole('button', { name: '搜索引擎', exact: true }).isDisabled(),
+        true,
+      );
+      assert.equal(await page.getByLabel('搜索网页', { exact: true }).isDisabled(), true);
+      await page.getByRole('search').evaluate((form) => form.requestSubmit());
+      await page.waitForTimeout(100);
+      assert.equal(
+        page.url(),
+        before,
+        'Even a direct submit event cannot navigate using the old engine while its replacement is pending',
+      );
+      await release();
+      await until(() => page.getByRole('button', { name: '搜索引擎', exact: true }).isEnabled());
+    },
+  );
+  await check(
+    'search engine selection persists and Enter navigates queries and URLs in the current tab',
+    async () => {
+      await page.getByRole('button', { name: '搜索引擎', exact: true }).click();
+      await page.getByRole('menuitemradio', { name: 'Bing', exact: true }).click();
+      await page.getByRole('button', { name: '搜索引擎', exact: true }).click();
+      await until(() =>
+        page
+          .getByRole('menuitemradio', { name: 'Bing', exact: true })
+          .getAttribute('aria-checked')
+          .then((value) => value === 'true'),
+      );
+      await page.keyboard.press('Escape');
+      await page.reload();
+      await page.getByRole('button', { name: '搜索引擎', exact: true }).click();
+      assert.equal(
+        await page
+          .getByRole('menuitemradio', { name: 'Bing', exact: true })
+          .getAttribute('aria-checked'),
+        'true',
+      );
+      const engineMenu = await page.locator('.search-engine-menu').boundingBox();
+      assert.ok(
+        Math.abs(engineMenu.width - 164) <= 1 && Math.abs(engineMenu.height - 56) <= 1,
+        'Engine selector matches the 164 × 56 design',
+      );
+      await page.screenshot({ path: 'test-results/newtab-engine-menu.png' });
+      await page.keyboard.press('Escape');
+      const pagesBefore = context.pages().length;
+      const query = 'Tabvo 本机搜索';
+      await page.route('https://www.bing.com/search**', (route) =>
+        route.fulfill({
+          contentType: 'text/html',
+          body: '<!doctype html><title>Tabvo search fixture</title>',
+        }),
+      );
+      await page.getByLabel('搜索网页', { exact: true }).fill(query);
+      await page.getByLabel('搜索网页', { exact: true }).press('Enter');
+      await page.waitForURL(
+        (url) =>
+          url.origin === 'https://www.bing.com' &&
+          url.pathname === '/search' &&
+          url.searchParams.get('q') === query,
+      );
+      assert.equal(context.pages().length, pagesBefore);
+      await page.goto(`${base}/newtab.html`);
+      await page.getByLabel('搜索网页', { exact: true }).waitFor();
+      const destination = 'https://tabvo-e2e.invalid/entered?source=workspace#local';
+      await page.route('https://tabvo-e2e.invalid/**', (route) =>
+        route.fulfill({
+          contentType: 'text/html',
+          body: '<!doctype html><title>Tabvo URL fixture</title>',
+        }),
+      );
+      await page.getByLabel('搜索网页', { exact: true }).fill(destination);
+      await page.getByLabel('搜索网页', { exact: true }).press('Enter');
+      await page.waitForURL(destination);
+      assert.equal(context.pages().length, pagesBefore);
+      await page.goto(`${base}/newtab.html`);
+      await page.getByLabel('工作台网格', { exact: true }).waitFor();
+    },
+  );
+
+  await check(
+    'grid editing resizes and drags notes with the result retained after reload',
+    async () => {
+      await workspaceMenu(page, '编辑组件');
+      const grid = page.getByLabel('工作台网格', { exact: true });
+      const notes = page.locator('[data-widget-id="notes"]');
+      assert.equal(
+        await page
+          .locator('.widget-content')
+          .evaluateAll((items) => items.every((item) => item.inert)),
+        true,
+      );
+      await page.getByRole('button', { name: '移动日期时间', exact: true }).focus();
+      for (let index = 0; index < 6; index += 1) {
+        await page.keyboard.press('Tab');
+        assert.equal(
+          await page.evaluate(() => document.activeElement?.closest('.widget-content') === null),
+          true,
+          'Editing makes widget inputs and note buttons unreachable by Tab',
+        );
+      }
+      await page.screenshot({ path: 'test-results/newtab-grid-editing.png' });
+      await notes.click({ button: 'right', position: { x: 16, y: 16 } });
+      const sizeMenu = page.getByRole('menuitem', { name: '组件尺寸', exact: true });
+      await sizeMenu.hover();
+      const large = page.getByRole('menuitemradio', { name: /^大型/ });
+      await large.waitFor();
+      const trigger = await sizeMenu.boundingBox();
+      const submenu = await large.evaluate((element) => {
+        const bounds = element.closest('[role="menu"]').getBoundingClientRect();
+        return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+      });
+      await page.mouse.move(
+        submenu.x < trigger.x ? submenu.x + submenu.width - 4 : submenu.x + 4,
+        Math.max(
+          submenu.y + 4,
+          Math.min(submenu.y + submenu.height - 4, trigger.y + trigger.height / 2),
+        ),
+        { steps: 10 },
+      );
+      await large.click();
+      await until(() => notes.getAttribute('data-grid-height').then((value) => value === '2'));
+      assert.equal(await notes.getAttribute('data-grid-width'), '2');
+      const before = await notes.boundingBox();
+      const target = await grid.evaluate((element) => {
+        const style = getComputedStyle(element);
+        const left = parseFloat(style.paddingLeft),
+          right = parseFloat(style.paddingRight);
+        const top = parseFloat(style.paddingTop),
+          bottom = parseFloat(style.paddingBottom);
+        const columnGap = parseFloat(style.columnGap) || 0,
+          rowGap = parseFloat(style.rowGap) || 0;
+        const width = (element.clientWidth - left - right - 6 * columnGap) / 7;
+        const height = (element.clientHeight - top - bottom - 4 * rowGap) / 5;
+        return { x: left + width / 2, y: top + 3 * (height + rowGap) + height / 2 };
+      });
+      const handle = page.getByRole('button', { name: '移动便笺', exact: true });
+      const handleBounds = await handle.boundingBox();
+      const start = {
+        x: handleBounds.x + handleBounds.width / 2,
+        y: handleBounds.y + handleBounds.height / 2,
+      };
+      const gridBounds = await grid.boundingBox();
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.down();
+      await page.mouse.move(gridBounds.x + target.x, gridBounds.y + target.y, { steps: 8 });
+      await until(async () => {
+        const current = await notes.boundingBox();
+        return Math.abs(current.x - before.x) > 5 || Math.abs(current.y - before.y) > 5;
+      });
+      await page.mouse.move(start.x, start.y, { steps: 8 });
+      await page.mouse.up();
+      await until(async () => {
+        const current = await notes.boundingBox();
+        return Math.abs(current.x - before.x) <= 1 && Math.abs(current.y - before.y) <= 1;
+      }, 'Dragging back to the start rolls the temporary move back');
+      await handle.dragTo(grid, { targetPosition: target });
+      await until(async () => {
+        const after = await notes.boundingBox();
+        return Math.abs(after.x - before.x) > 5 || Math.abs(after.y - before.y) > 5;
+      }, 'Dragging must move the note widget');
+      const moved = await notes.boundingBox();
+      await page.getByRole('button', { name: '完成', exact: true }).click();
+      await page.locator('.layout-done').waitFor({ state: 'hidden' });
+      await page.reload();
+      await notes.waitFor();
+      await until(() => notes.getAttribute('data-grid-height').then((value) => value === '2'));
+      const reopened = await notes.boundingBox();
+      assert.ok(
+        Math.abs(reopened.x - moved.x) <= 1 && Math.abs(reopened.y - moved.y) <= 1,
+        'Canonical position survives reload',
+      );
+      await page.screenshot({ path: 'test-results/newtab-grid-edited.png' });
+    },
+  );
+  await check(
+    'an intentionally empty grid persists and right-click can restore every P0 component',
+    async () => {
+      await workspaceMenu(page, '编辑组件');
+      for (const [id, label] of [
+        ['clock', '移除日期时间'],
+        ['search', '移除搜索'],
+        ['notes', '移除便笺'],
+      ]) {
+        await page.getByRole('button', { name: label, exact: true }).click();
+        await until(() =>
+          page
+            .locator(`[data-widget-id="${id}"]`)
+            .count()
+            .then((value) => value === 0),
+        );
+      }
+      await page.getByRole('button', { name: '完成', exact: true }).click();
+      await page.locator('.layout-done').waitFor({ state: 'hidden' });
+      await page.reload();
+      await page.getByLabel('工作台网格', { exact: true }).waitFor();
+      await until(() =>
+        page
+          .locator('[data-widget-id]')
+          .count()
+          .then((value) => value === 0),
+      );
+      await page.screenshot({ path: 'test-results/newtab-grid-empty.png' });
+      await page
+        .getByLabel('工作台网格', { exact: true })
+        .click({ button: 'right', position: { x: 4, y: 4 } });
+      for (const name of ['添加组件…', '编辑组件', '设置', '打开收藏侧栏', '本机会话', '快速命令'])
+        await page.getByRole('menuitem', { name, exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+      for (const name of ['添加日期时间', '添加搜索', '添加便笺']) {
+        await workspaceMenu(page, '添加组件…');
+        const gallery = page.getByRole('dialog', { name: '添加组件', exact: true });
+        await gallery.getByRole('button', { name, exact: true }).click();
+        if (await gallery.isVisible())
+          await gallery.getByRole('button', { name: '关闭', exact: true }).click();
+      }
+      await until(() =>
+        page
+          .locator('[data-widget-id]')
+          .count()
+          .then((value) => value === 3),
+      );
+      await page.getByRole('button', { name: '完成', exact: true }).click();
+      await page.locator('.layout-done').waitFor({ state: 'hidden' });
+      await page.reload();
+      await page.getByRole('button', { name: '新建便笺', exact: true }).waitFor();
+      assert.deepEqual(
+        await page
+          .locator('[data-widget-id]')
+          .evaluateAll((items) => items.map((item) => item.dataset.widgetId).sort()),
+        ['clock', 'notes', 'search'],
+      );
+      for (const id of ['clock', 'search']) {
+        assert.equal(
+          await page.locator(`[data-widget-id="${id}"]`).getAttribute('data-grid-width'),
+          '3',
+        );
+        assert.equal(
+          await page.locator(`[data-widget-id="${id}"]`).getAttribute('data-grid-height'),
+          '1',
+        );
+      }
+      assert.equal(
+        await page.locator('[data-widget-id="notes"]').getAttribute('data-grid-width'),
+        '2',
+      );
+      assert.equal(
+        await page.locator('[data-widget-id="notes"]').getAttribute('data-grid-height'),
+        '1',
+      );
+      await workspaceMenu(page, '快速命令');
+      await page.getByRole('dialog', { name: '快速命令', exact: true }).waitFor();
+      await page.getByRole('button', { name: '关闭', exact: true }).click();
+    },
+  );
 
   let native;
   let noteId;
@@ -181,7 +657,7 @@ try {
       assert.equal(await page.locator('.note-body, .note-title').count(), 0);
       await page.screenshot({ path: 'test-results/newtab-note-reader.png' });
       await page.getByRole('button', { name: '返回工作台', exact: true }).click();
-      await page.getByRole('button', { name: '打开收藏侧栏', exact: true }).waitFor();
+      await page.getByLabel('工作台网格', { exact: true }).waitFor();
     },
   );
   await check(
@@ -189,7 +665,7 @@ try {
     async () => {
       await page.getByRole('button', { name: noteTitle, exact: true }).click();
       await page.locator('.note-reader-body').waitFor();
-      await page.getByRole('button', { name: '命令', exact: true }).click();
+      await page.keyboard.press('Control+k');
       await page.getByRole('button', { name: '新建便笺', exact: true }).click();
       await page.getByLabel('便笺正文', { exact: true }).waitFor();
       await until(() => Promise.resolve(/^#notes\/(?!new$)[^/]+$/.test(new URL(page.url()).hash)));
@@ -228,7 +704,7 @@ try {
   await check(
     'sidebar notes contain only titles and times and reuse the existing workspace tab',
     async () => {
-      await page.getByRole('button', { name: '打开收藏侧栏', exact: true }).click();
+      await workspaceMenu(page, '打开收藏侧栏');
       native = await attachPanel();
       await until(() => native.evaluate('!!document.querySelector(".space-bar")'));
       const currentTabId = await page.evaluate(() =>
@@ -286,13 +762,57 @@ try {
   );
   await check('native close and reopen defaults to favorites and preserves data', async () => {
     await closePanel();
-    await page.getByRole('button', { name: '打开收藏侧栏', exact: true }).click();
+    await workspaceMenu(page, '打开收藏侧栏');
     native = await attachPanel();
     await until(() => native.evaluate('!!document.querySelector(".space-bar")'));
     assert.equal(await native.evaluate('!!document.querySelector(".note-body")'), false);
     await closePanel();
     await page.getByRole('button', { name: noteTitle, exact: true }).waitFor();
   });
+  await check(
+    'native notes prefer the active workspace when older workspace tabs also exist',
+    async () => {
+      const activeWorkspace = await context.newPage();
+      await activeWorkspace.goto(`${base}/newtab.html`);
+      await activeWorkspace.getByLabel('工作台网格', { exact: true }).waitFor();
+      const activeId = await activeWorkspace.evaluate(() =>
+        chrome.tabs.getCurrent().then((tab) => tab.id),
+      );
+      const countBefore = await activeWorkspace.evaluate(() =>
+        chrome.tabs.query({ currentWindow: true }).then((tabs) => tabs.length),
+      );
+      await workspaceMenu(activeWorkspace, '打开收藏侧栏');
+      native = await attachPanel();
+      await until(() => native.evaluate('!!document.querySelector(".space-bar")'));
+      await native.evaluate(`document.querySelector('button[aria-label="打开便笺视图"]').click()`);
+      await until(() => native.evaluate('!!document.querySelector(".note-list-row")'));
+      await native.evaluate(
+        `Array.from(document.querySelectorAll('.note-list-row > button')).find(button => button.querySelector('strong')?.textContent === ${JSON.stringify(noteTitle)}).click()`,
+      );
+      await activeWorkspace.locator('.note-reader-body').waitFor();
+      assert.equal(new URL(activeWorkspace.url()).hash, `#notes/${noteId}`);
+      assert.equal(
+        new URL(page.url()).hash,
+        '#/',
+        'The older inactive workbench is not repurposed',
+      );
+      assert.equal(
+        await activeWorkspace.evaluate(() =>
+          chrome.tabs.query({ currentWindow: true }).then((tabs) => tabs.length),
+        ),
+        countBefore,
+      );
+      assert.equal(
+        await activeWorkspace.evaluate(() =>
+          chrome.tabs.query({ currentWindow: true, active: true }).then((tabs) => tabs[0]?.id),
+        ),
+        activeId,
+      );
+      await closePanel();
+      await activeWorkspace.close();
+      await page.bringToFront();
+    },
+  );
   await check(
     'workspace routing leaves the fixed sidebar component context unchanged',
     async () => {
@@ -420,7 +940,7 @@ try {
   );
   await check('session preview opens no tabs; restore retains the saved snapshot', async () => {
     await page.bringToFront();
-    await page.getByRole('button', { name: '查看与保存会话', exact: true }).click();
+    await workspaceMenu(page, '本机会话');
     await page.getByLabel('会话名称', { exact: true }).fill('收藏快照验收');
     await page.getByRole('button', { name: '保存当前 Space 收藏', exact: true }).click();
     const session = page.getByRole('button', { name: /收藏快照验收/ });
@@ -439,7 +959,7 @@ try {
     await page.getByRole('button', { name: '关闭', exact: true }).click();
   });
   await check('privacy check enumerates actual grants and locale changes immediately', async () => {
-    await page.getByRole('button', { name: '设置', exact: true }).click();
+    await workspaceMenu(page, '设置');
     await page.getByRole('button', { name: '隐私自查', exact: true }).click();
     await page.locator('.permission-list').waitFor();
     const grants = await page.locator('.permission-list').innerText();

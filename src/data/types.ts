@@ -55,11 +55,24 @@ export interface LocalSession {
   groups: SessionGroup[];
 }
 
+export type WorkbenchWidgetId = 'clock' | 'search' | 'notes';
+
+/** Canonical, zero-based cells in the 7 × 5 workbench grid. */
+export interface WorkbenchLayoutItem {
+  id: WorkbenchWidgetId;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface Settings {
   currentSpaceId: string;
   defaultSpaceId: string;
   language: 'zh-CN' | 'en';
   searchEngine: 'google' | 'bing' | 'duckduckgo';
+  /** Omitted preserves the default layout; an empty array is deliberately empty. */
+  workbenchLayout?: WorkbenchLayoutItem[];
 }
 
 export interface Snapshot {

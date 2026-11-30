@@ -10,6 +10,7 @@ import {
 } from '@phosphor-icons/react';
 import { Modal, Field } from '../ui/primitives';
 import { act, notice, repository, useTabvo, useT } from '../ui/store';
+import { SEARCH_ENGINES } from '../platform/search';
 import { getPrivacyStatus, openSidebarView } from '../platform/browser';
 
 export function Settings({
@@ -89,7 +90,15 @@ export function Settings({
                 <div>
                   <strong>{t('搜索', 'Search')}</strong>
                   <p>
-                    {t('跟随浏览器默认搜索引擎。', 'Uses your browser’s default search engine.')}
+                    {t(
+                      '在工作台搜索框左侧切换引擎，按 Enter 搜索。',
+                      'Choose an engine in the workbench search field, then press Enter.',
+                    )}
+                    <br />
+                    {
+                      SEARCH_ENGINES.find((engine) => engine.id === snapshot.settings.searchEngine)
+                        ?.name
+                    }
                   </p>
                 </div>
               </div>
@@ -173,8 +182,8 @@ export function Settings({
               <h3>{t('已知联网场景', 'When Tabvo connects')}</h3>
               <p>
                 {t(
-                  '只有你提交搜索或打开收藏、恢复会话时，浏览器才访问相应网站。P0 不在后台抓取网页，也不读取浏览历史。',
-                  'Submitting a search, opening a favorite, or restoring a session navigates the browser to that site. P0 does not fetch pages in the background or read browsing history.',
+                  '只有你提交搜索、输入网址或打开收藏、恢复会话时，浏览器才访问相应网站。P0 不在后台抓取网页，也不读取浏览历史。',
+                  'Submitting a search or URL, opening a favorite, or restoring a session navigates the browser to that site. P0 does not fetch pages in the background or read browsing history.',
                 )}
               </p>
               <h3>

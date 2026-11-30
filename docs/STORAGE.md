@@ -14,16 +14,18 @@
 
 `records` 内的命名空间如下。Space 的收藏与文件夹通过 `navigation.spaceId` 关联，不在 Space 记录中再复制一份列表。
 
-| 命名空间       | 记录字段                                                                        | 范围                                                                                         |
-| -------------- | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `spaces`       | `id, name, color, icon, createdAt`                                              | 收藏组织信息                                                                                 |
-| `navigation`   | `id, type: site/folder, title, url?, icon?, folderId, spaceId, order`           | 按 Space 分隔；文件夹不可嵌套、不可含 URL                                                    |
-| `notes`        | `id, title, body, updatedAt`                                                    | 所有 Space 共享；正文为纯文本                                                                |
-| `note_history` | `id, noteId, title, body, createdAt`                                            | 全局便笺的有界完整版本                                                                       |
-| `sessions`     | `id, title, createdAt, tabs, groups`                                            | 仅本机的显式会话快照                                                                         |
-| `settings`     | 固定 ID `settings`，含 `currentSpaceId, defaultSpaceId, language, searchEngine` | 当前浏览器配置文件；当前搜索 UI 跟随浏览器默认引擎，保留字段 `searchEngine` 尚不控制搜索行为 |
+| 命名空间       | 记录字段                                                                                          | 范围                                                                                    |
+| -------------- | ------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `spaces`       | `id, name, color, icon, createdAt`                                                                | 收藏组织信息                                                                            |
+| `navigation`   | `id, type: site/folder, title, url?, icon?, folderId, spaceId, order`                             | 按 Space 分隔；文件夹不可嵌套、不可含 URL                                               |
+| `notes`        | `id, title, body, updatedAt`                                                                      | 所有 Space 共享；正文为纯文本                                                           |
+| `note_history` | `id, noteId, title, body, createdAt`                                                              | 全局便笺的有界完整版本                                                                  |
+| `sessions`     | `id, title, createdAt, tabs, groups`                                                              | 仅本机的显式会话快照                                                                    |
+| `settings`     | 固定 ID `settings`，含 `currentSpaceId, defaultSpaceId, language, searchEngine, workbenchLayout?` | 当前浏览器配置文件；searchEngine 控制首页所选搜索导航，workbenchLayout 保存全局网格布局 |
 
 会话标签只保存 `url, title, pinned, order, group?`；组只保存 Tabvo 自有 `id, title, color?`。原生浏览器 `tabId`、`groupId` 不进入持久记录。浏览器组 ID 到 Tabvo ID 的映射只在一次捕获调用的内存中存在。
+
+工作台布局保存日期时间、搜索、便笺等组件的网格位置和规格，属于全局本机设置，不按 Space 分隔。`workbenchLayout` 未设置时使用默认三组件布局，`[]` 是用户主动清空后的真实空布局，不能自动回填。保存发生在加密数据库中，不放入 `chrome.storage.sync`。写入前校验只接受唯一的 clock/search/notes、整数坐标、7×5边界和互不重叠：clock/search仅允许宽型3×1，notes只允许1×1、2×1或2×2。非法尺寸、越界、重叠或重复组件整次拒绝，不存入一个可能令窄视口失效的大矩形；只保留id/x/y/width/height规范字段。仅改变视口宽度时使用临时显示投影，不写数据库；用户在窄屏主动编辑并点“完成”后才保存当前摆放为全局布局，日期时间/搜索的持久规范尺寸仍为3×1，不把投影后的较窄尺寸直接写入。首页移除命令/会话卡片不删除对应业务数据；它们仍可经命令或右键入口打开。
 
 ## 加密信封与 AAD
 

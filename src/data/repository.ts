@@ -16,6 +16,7 @@ import type {
   Settings,
   Snapshot,
   Space,
+  WorkbenchLayoutItem,
 } from './types';
 
 export const LIMITS = Object.freeze({
@@ -164,6 +165,56 @@ function validateFolder(snapshot: Snapshot, spaceId: string, folderId: string | 
 function spaceColor(value: string): string {
   if (!/^#[\da-f]{6}$/i.test(value)) throw new DataError('主题色必须是六位十六进制颜色。', 'COLOR');
   return value;
+}
+
+function validateWorkbenchLayout(value: unknown): WorkbenchLayoutItem[] {
+  const invalid = () =>
+    new DataError(
+      '工作台布局无效。组件必须唯一、使用整数网格、位于 7 × 5 范围内且互不重叠。',
+      'WORKBENCH_LAYOUT',
+    );
+  if (!Array.isArray(value)) throw invalid();
+  const layout: WorkbenchLayoutItem[] = [];
+  const seen = new Set<string>();
+  for (const raw of value) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw invalid();
+    const { id, x, y, width, height } = raw as Record<string, unknown>;
+    if (
+      (id !== 'clock' && id !== 'search' && id !== 'notes') ||
+      seen.has(id) ||
+      typeof x !== 'number' ||
+      typeof y !== 'number' ||
+      typeof width !== 'number' ||
+      typeof height !== 'number' ||
+      ![x, y, width, height].every(Number.isInteger) ||
+      x < 0 ||
+      y < 0 ||
+      width < 1 ||
+      height < 1 ||
+      x + width > 7 ||
+      y + height > 5
+    )
+      throw invalid();
+    const allowedSize =
+      id === 'notes'
+        ? (width === 1 && height === 1) || (width === 2 && (height === 1 || height === 2))
+        : width === 3 && height === 1;
+    if (!allowedSize) throw invalid();
+    if (
+      layout.some(
+        (item) =>
+          x < item.x + item.width &&
+          x + width > item.x &&
+          y < item.y + item.height &&
+          y + height > item.y,
+      )
+    )
+      throw invalid();
+    seen.add(id);
+    // Select only the canonical fields so callers cannot persist arbitrary data.
+    layout.push({ id, x, y, width, height });
+  }
+  return layout;
 }
 
 function uniqueSpaceName(snapshot: Snapshot, name?: string): string {
@@ -759,7 +810,9 @@ export class TabvoRepository {
   }
 
   async updateSettings(
-    patch: Partial<Pick<Settings, 'currentSpaceId' | 'language' | 'searchEngine'>>,
+    patch: Partial<
+      Pick<Settings, 'currentSpaceId' | 'language' | 'searchEngine' | 'workbenchLayout'>
+    >,
   ): Promise<Settings> {
     await this.ensureInitialized();
     return this.mutate((snapshot) => {
@@ -775,6 +828,9 @@ export class TabvoRepository {
         if (!['google', 'bing', 'duckduckgo'].includes(patch.searchEngine))
           throw new DataError('不支持的搜索引擎。');
         snapshot.settings.searchEngine = patch.searchEngine;
+      }
+      if (patch.workbenchLayout !== undefined) {
+        snapshot.settings.workbenchLayout = validateWorkbenchLayout(patch.workbenchLayout);
       }
       return snapshot.settings;
     });
@@ -805,5 +861,7 @@ export type {
   SessionGroup,
   NewNavigation,
   NewSession,
+  WorkbenchWidgetId,
+  WorkbenchLayoutItem,
 } from './types';
 export type { NavigationItem as Navigation, LocalSession as Session } from './types';

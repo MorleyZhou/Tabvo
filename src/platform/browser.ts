@@ -1,4 +1,5 @@
 import { browser } from 'wxt/browser';
+import { searchWithEngine, type SearchEngineId } from './search';
 
 export interface SidebarRequest {
   requestId: string;
@@ -250,9 +251,13 @@ export async function getActivePage(): Promise<{ url: string; title: string } | 
   }
 }
 
-export async function searchWeb(query: string): Promise<void> {
+export async function searchWeb(query: string, engine?: SearchEngineId): Promise<void> {
   const text = query.trim();
   if (!text) return;
+  if (engine !== undefined) {
+    searchWithEngine(text, engine);
+    return;
+  }
   // Firefox's API uses search({query}), Chromium uses query({text}).
   const search = browser.search as unknown as {
     query?: (options: { text: string; disposition: 'CURRENT_TAB' }) => Promise<void>;
