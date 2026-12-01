@@ -1,0 +1,123 @@
+.tabvo-clock {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink, #1f2430);
+  text-align: center;
+}
+.tabvo-clock-heading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+  margin-bottom: 3px;
+  color: var(--muted-foreground, #6b6f7a);
+  font-size: 12px;
+  line-height: 18px;
+}
+.tabvo-clock-heading > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tabvo-clock-heading small {
+  flex-shrink: 0;
+  font-size: 11px;
+}
+.tabvo-clock-time {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+}
+.tabvo-clock-time > time {
+  font-size: clamp(34px, 4vw, 52px);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -2.8px;
+  line-height: 60px;
+  white-space: nowrap;
+}
+.tabvo-clock-period {
+  flex-shrink: 0;
+  font-size: 14px;
+  line-height: 20px;
+}
+.tabvo-clock-date {
+  margin: 0;
+  color: var(--muted-foreground, #6b6f7a);
+  font-size: 14px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+.tabvo-clock-preview .tabvo-clock-time > time {
+  font-size: 34px;
+  line-height: 39px;
+  letter-spacing: -1.4px;
+}
+.tabvo-clock-preview[data-display='detail'] .tabvo-clock-time > time {
+  font-size: 28px;
+}
+.tabvo-clock-preview .tabvo-clock-date,
+.tabvo-clock-preview .tabvo-clock-period,
+.tabvo-clock-preview .tabvo-clock-heading {
+  font-size: 10px;
+  line-height: 15px;
+}
+.tabvo-clock-preview .tabvo-clock-heading small {
+  font-size: 9px;
+}
+.tabvo-clock-settings {
+  display: grid;
+  gap: 16px;
+}
+.tabvo-clock-settings > label {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.tabvo-clock-settings input,
+.tabvo-clock-settings select {
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 1px solid var(--border, #e3daca);
+  border-radius: 8px;
+  background: var(--card, #fffdf8);
+  color: var(--ink, #1f2430);
+  font-size: 13px;
+  font-weight: 400;
+}
+.tabvo-clock-settings-error {
+  margin: 0;
+  color: var(--destructive);
+  font-size: 12px;
+}
+.tabvo-clock-settings-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.tabvo-clock-settings-actions > button {
+  min-height: 36px;
+  padding: 8px 14px;
+  border: 1px solid var(--border, #e3daca);
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.tabvo-clock-settings-actions > button[type='submit'] {
+  border-color: var(--ink, #1f2430);
+  background: var(--ink, #1f2430);
+  color: var(--card, #fffdf8);
+}

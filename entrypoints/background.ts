@@ -2,10 +2,27 @@ import { browser } from 'wxt/browser';
 import { defineBackground } from 'wxt/utils/define-background';
 import { SIDEBAR_REQUEST_PREFIX, type OptionalPanelApis } from '../src/platform/browser';
 import { createNoteSaveHandler } from '../src/platform/notes';
-import { repository } from '../src/data/repository';
+import { repository } from '../src/data';
 import { createWorkspaceBroker } from '../src/platform/workspace';
 
 export default defineBackground(() => {
+  const panels = browser as unknown as OptionalPanelApis;
+  const panel = panels.sidePanel;
+  if (panel?.setPanelBehavior) {
+    // Chromium owns the actual open/closed state and toggles natively on action clicks.
+    void panel.setPanelBehavior({ openPanelOnActionClick: true }).catch((error) => {
+      console.error('Unable to configure the Tabvo sidebar toolbar action.', error);
+    });
+  } else {
+    const toggleSidebar = panels.sidebarAction?.toggle?.bind(panels.sidebarAction);
+    if (toggleSidebar)
+      browser.action.onClicked.addListener(() => {
+        // Call before any await so Firefox retains the toolbar's user gesture.
+        void toggleSidebar().catch((error) => {
+          console.error('Unable to toggle the Tabvo sidebar.', error);
+        });
+      });
+  }
   const workspace = createWorkspaceBroker();
   browser.runtime.onMessage.addListener(workspace.handleMessage);
   browser.tabs.onRemoved.addListener((tabId) => {
@@ -36,7 +53,6 @@ export default defineBackground(() => {
     }
   });
 
-  const panel = (browser as unknown as OptionalPanelApis).sidePanel;
   // Available in newer Chromium builds only; older builds discard the sidebar
   // document on close, whose host starts in favorites on its next mount.
   panel?.onClosed?.addListener(({ windowId }) => {

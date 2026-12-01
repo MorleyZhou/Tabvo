@@ -1,8 +1,14 @@
 import { defineConfig } from 'wxt';
+import tailwindcss from '@tailwindcss/vite';
+import { fileURLToPath } from 'node:url';
 import { createManifest } from './src/platform/manifest';
 
 export default defineConfig({
   modules: ['@wxt-dev/module-react'],
+  alias: { '@app': fileURLToPath(new URL('./src', import.meta.url)) },
+  vite: () => ({
+    plugins: [tailwindcss()],
+  }),
   manifestVersion: 3,
   manifest: ({ browser }) => createManifest(browser),
   zip: {

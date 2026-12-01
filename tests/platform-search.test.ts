@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildSearchUrl,
+  DEFAULT_SEARCH_ENGINE,
   getSearchDestination,
   isSearchEngineId,
   searchWithEngine,
@@ -146,27 +147,84 @@ describe('safe direct web addresses', () => {
   });
 });
 
-describe('legacy default-provider fallback', () => {
-  it('keeps one-argument Chromium search through the browser default', async () => {
-    await searchWeb('  Tabvo  ');
-    expect(api.browser.search.query).toHaveBeenCalledWith({
-      text: 'Tabvo',
-      disposition: 'CURRENT_TAB',
-    });
-    expect(assign).not.toHaveBeenCalled();
-  });
-  it('keeps the Firefox search.search API fallback', async () => {
-    api.browser.search = { search: vi.fn(async () => undefined) };
-    await searchWeb('Tabvo');
-    expect(api.browser.search.search).toHaveBeenCalledWith({
-      query: 'Tabvo',
-      disposition: 'CURRENT_TAB',
-    });
-    expect(assign).not.toHaveBeenCalled();
-  });
+describe('browser-default searches', () => {
+  it.each([undefined, DEFAULT_SEARCH_ENGINE])(
+    'uses the current Chromium default for preference %s',
+    async (engine) => {
+      await searchWeb('  Tabvo  ', engine);
+      expect(api.browser.search.query).toHaveBeenCalledWith({
+        text: 'Tabvo',
+        disposition: 'CURRENT_TAB',
+      });
+      expect(assign).not.toHaveBeenCalled();
+    },
+  );
+  it.each([undefined, DEFAULT_SEARCH_ENGINE])(
+    'uses the current Firefox default for preference %s',
+    async (engine) => {
+      api.browser.search = { search: vi.fn(async () => undefined) };
+      await searchWeb('Tabvo', engine);
+      expect(api.browser.search.search).toHaveBeenCalledWith({
+        query: 'Tabvo',
+        disposition: 'CURRENT_TAB',
+      });
+      expect(assign).not.toHaveBeenCalled();
+    },
+  );
   it('reports an unavailable default API rather than silently picking a provider', async () => {
-    api.browser.search = {};
-    await expect(searchWeb('Tabvo')).rejects.toThrow('Default search is unavailable');
+    for (const search of [{}, undefined]) {
+      Object.assign(api.browser, { search });
+      await expect(searchWeb('Tabvo')).rejects.toThrow('Default search is unavailable');
+      await expect(searchWeb('Tabvo', DEFAULT_SEARCH_ENGINE)).rejects.toThrow(
+        'Default search is unavailable',
+      );
+    }
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it('has no fixed provider URL and resolves the browser API again for every query', async () => {
+    expect(isSearchEngineId(DEFAULT_SEARCH_ENGINE)).toBe(true);
+    expect(buildSearchUrl('Tabvo', DEFAULT_SEARCH_ENGINE)).toBeNull();
+    expect(getSearchDestination('example.com', DEFAULT_SEARCH_ENGINE)).toBeNull();
+    expect(searchWithEngine('Tabvo', DEFAULT_SEARCH_ENGINE)).toBe(false);
+    await searchWeb('First', DEFAULT_SEARCH_ENGINE);
+    const changedProvider = vi.fn(async () => undefined);
+    api.browser.search.query = changedProvider;
+    await searchWeb('Second', DEFAULT_SEARCH_ENGINE);
+    expect(changedProvider).toHaveBeenCalledWith({
+      text: 'Second',
+      disposition: 'CURRENT_TAB',
+    });
+    expect(assign).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, DEFAULT_SEARCH_ENGINE])(
+    'opens a complete web address directly even if the default API is absent: %s',
+    async (engine) => {
+      api.browser.search = {};
+      await searchWeb(' HTTPS://EXAMPLE.COM/a?q=one#section ', engine);
+      expect(assign).toHaveBeenCalledWith('https://example.com/a?q=one#section');
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects malformed or credential-bearing web addresses before calling the default API', async () => {
+    await expect(searchWeb('https://', DEFAULT_SEARCH_ENGINE)).rejects.toThrow('有效');
+    await expect(
+      searchWeb('https://user:secret@example.com/', DEFAULT_SEARCH_ENGINE),
+    ).rejects.toThrow('账号或密码');
+    expect(api.browser.search.query).not.toHaveBeenCalled();
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it('passes other schemes only as query text to the default API without navigating them', async () => {
+    const input = 'javascript:alert(document.domain)';
+    await searchWeb(input, DEFAULT_SEARCH_ENGINE);
+    expect(api.browser.search.query).toHaveBeenCalledWith({
+      text: input,
+      disposition: 'CURRENT_TAB',
+    });
     expect(assign).not.toHaveBeenCalled();
   });
 });

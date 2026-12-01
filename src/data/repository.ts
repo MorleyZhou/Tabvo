@@ -7,27 +7,21 @@ import {
   type EncryptedRecord,
 } from './crypto';
 import type {
-  LocalSession,
   NavigationItem,
   NewNavigation,
-  NewSession,
   Note,
   NoteHistory,
   Settings,
   Snapshot,
   Space,
-  WorkbenchLayoutItem,
 } from './types';
+import type { WidgetInstance, WidgetPlacement, WorkbenchState } from '../widget-system/contract';
 
 export const LIMITS = Object.freeze({
   noteHistoryVersions: 20,
   noteVersionBytes: 768 * 1024,
   noteBytes: 4 * 1024 * 1024,
   allNotesBytes: 16 * 1024 * 1024,
-  sessions: 50,
-  sessionTabs: 500,
-  allSessionTabs: 2000,
-  sessionBytes: 4 * 1024 * 1024,
 });
 
 export class DataError extends Error {
@@ -40,10 +34,24 @@ export class DataError extends Error {
   }
 }
 
+export interface NoteSourceUpdate {
+  readonly instanceId: string;
+  /** Pure callback: CAS retries pass the newest config, never an opening-time copy. */
+  readonly updateConfig: (current: unknown, noteId: string) => unknown;
+}
+
 const encoder = new TextEncoder();
 const sizeOf = (value: unknown) => encoder.encode(JSON.stringify(value)).byteLength;
 const makeId = () => crypto.randomUUID();
 const clone = <T>(value: T): T => structuredClone(value);
+const serializeWidgetConfig = (value: unknown): string =>
+  JSON.stringify(value, (_key, child: unknown) =>
+    child && typeof child === 'object' && !Array.isArray(child)
+      ? Object.fromEntries(
+          Object.entries(child).sort(([left], [right]) => left.localeCompare(right)),
+        )
+      : child,
+  );
 const cleanTitle = (value: string, fallback: string) => value.trim().slice(0, 500) || fallback;
 interface RecordFingerprint {
   space: string;
@@ -58,14 +66,12 @@ const EMPTY_SETTINGS: Settings = {
   currentSpaceId: '',
   defaultSpaceId: '',
   language: 'zh-CN',
-  searchEngine: 'google',
 };
 const emptySnapshot = (): Snapshot => ({
   spaces: [],
   navigation: [],
   notes: [],
   noteHistory: [],
-  sessions: [],
   settings: { ...EMPTY_SETTINGS },
 });
 
@@ -101,19 +107,6 @@ export function normalizeWebUrl(value: string): string {
   return url.href;
 }
 
-function normalizeSessionUrl(value: string): string {
-  const url = new URL(value);
-  if (['http:', 'https:'].includes(url.protocol)) return normalizeWebUrl(value);
-  if (
-    value === 'about:blank' ||
-    value === 'about:newtab' ||
-    value === 'chrome://newtab/' ||
-    value === 'edge://newtab/'
-  )
-    return value;
-  throw new DataError('会话含有不支持恢复的页面地址，请先移除该页面。', 'SESSION_URL');
-}
-
 function validateNoteSizes(snapshot: Snapshot): void {
   for (const note of snapshot.notes) {
     const history = snapshot.noteHistory.filter((item) => item.noteId === note.id);
@@ -137,17 +130,6 @@ function validateNoteSizes(snapshot: Snapshot): void {
   }
 }
 
-function validateSessionSizes(sessions: LocalSession[]): void {
-  if (sessions.length > LIMITS.sessions)
-    throw new DataError('最多保存 50 个本机会话，请先删除一个会话。', 'SESSION_COUNT_LIMIT');
-  if (sessions.some((item) => item.tabs.length > LIMITS.sessionTabs))
-    throw new DataError('每个会话最多保存 500 个标签页。', 'SESSION_TAB_LIMIT');
-  if (sessions.reduce((sum, item) => sum + item.tabs.length, 0) > LIMITS.allSessionTabs)
-    throw new DataError('全部会话最多保存 2000 个标签页。', 'SESSION_TOTAL_TAB_LIMIT');
-  if (sizeOf(sessions) > LIMITS.sessionBytes)
-    throw new DataError('本机会话总量最多为 4 MiB。', 'SESSION_SIZE_LIMIT');
-}
-
 function requireSpace(snapshot: Snapshot, id: string): Space {
   const space = snapshot.spaces.find((item) => item.id === id);
   if (!space) throw new DataError('这个 Space 已不存在。', 'NOT_FOUND');
@@ -162,26 +144,125 @@ function validateFolder(snapshot: Snapshot, spaceId: string, folderId: string | 
   }
 }
 
+function requireNavigationSite(snapshot: Snapshot, id: string): NavigationItem {
+  const item = snapshot.navigation.find((value) => value.id === id);
+  if (!item) throw new DataError('这个收藏已不存在。', 'NOT_FOUND');
+  if (item.type !== 'site') throw new DataError('只能拖动收藏网页。', 'NAVIGATION_TYPE');
+  return item;
+}
+
+function navigationSiblings(snapshot: Snapshot, spaceId: string, folderId: string | null) {
+  return snapshot.navigation
+    .filter((item) => item.spaceId === spaceId && item.folderId === folderId)
+    .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+}
+
+function orderNavigation(items: NavigationItem[]): void {
+  items.forEach((item, index) => {
+    item.order = index;
+  });
+}
+
+/** Called only within mutate, after resolving the source from its latest snapshot. */
+function placeNavigationSite(
+  snapshot: Snapshot,
+  site: NavigationItem,
+  folderId: string | null,
+  beforeId?: string | null,
+): void {
+  if (folderId !== null && (typeof folderId !== 'string' || !folderId))
+    throw new DataError('请选择有效的目标文件夹。', 'FOLDER');
+  validateFolder(snapshot, site.spaceId, folderId);
+  const destination = navigationSiblings(snapshot, site.spaceId, folderId);
+  if (beforeId != null && !destination.some((item) => item.id === beforeId))
+    throw new DataError('目标位置已不存在或不属于此文件夹。', 'NAVIGATION_TARGET');
+  if (beforeId === site.id) return;
+  const previousFolderId = site.folderId;
+  const previous = navigationSiblings(snapshot, site.spaceId, previousFolderId).filter(
+    (item) => item.id !== site.id,
+  );
+  const next = destination.filter((item) => item.id !== site.id);
+  const index = beforeId == null ? next.length : next.findIndex((item) => item.id === beforeId);
+  next.splice(index, 0, site);
+  site.folderId = folderId;
+  if (previousFolderId !== folderId) orderNavigation(previous);
+  orderNavigation(next);
+}
+
+function newNavigationFolderTitle(snapshot: Snapshot, spaceId: string, title?: string): string {
+  const base = cleanTitle(title ?? '', '新建文件夹');
+  const titles = new Set(
+    snapshot.navigation
+      .filter((item) => item.spaceId === spaceId && item.type === 'folder')
+      .map((item) => item.title),
+  );
+  let candidate = base;
+  for (let index = 2; titles.has(candidate); index += 1) {
+    const suffix = ` ${index}`;
+    candidate = `${base.slice(0, 500 - suffix.length)}${suffix}`;
+  }
+  return candidate;
+}
+
 function spaceColor(value: string): string {
   if (!/^#[\da-f]{6}$/i.test(value)) throw new DataError('主题色必须是六位十六进制颜色。', 'COLOR');
   return value;
 }
 
-function validateWorkbenchLayout(value: unknown): WorkbenchLayoutItem[] {
+function validateWorkbenchState(value: unknown): WorkbenchState {
   const invalid = () =>
     new DataError(
-      '工作台布局无效。组件必须唯一、使用整数网格、位于 7 × 5 范围内且互不重叠。',
+      '工作台无效。实例与布局必须一一对应，使用整数网格、位于 7 × 5 范围内且互不重叠。',
       'WORKBENCH_LAYOUT',
     );
-  if (!Array.isArray(value)) throw invalid();
-  const layout: WorkbenchLayoutItem[] = [];
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid();
+  const rawState = value as Record<string, unknown>;
+  if (!Number.isSafeInteger(rawState.revision) || (rawState.revision as number) < 0)
+    throw invalid();
+  if (!Array.isArray(rawState.instances) || !Array.isArray(rawState.layout)) throw invalid();
+  if (rawState.instances.length > 35 || rawState.instances.length !== rawState.layout.length)
+    throw invalid();
+  const identifier = (id: unknown): id is string =>
+    typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(id);
+  const instances: WidgetInstance[] = [];
   const seen = new Set<string>();
-  for (const raw of value) {
+  for (const raw of rawState.instances) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw invalid();
-    const { id, x, y, width, height } = raw as Record<string, unknown>;
+    const { instanceId, componentType, presetId, configVersion, revision, config } = raw as Record<
+      string,
+      unknown
+    >;
     if (
-      (id !== 'clock' && id !== 'search' && id !== 'notes') ||
-      seen.has(id) ||
+      !identifier(instanceId) ||
+      seen.has(instanceId) ||
+      !identifier(componentType) ||
+      !identifier(presetId) ||
+      !Number.isSafeInteger(configVersion) ||
+      (configVersion as number) < 1 ||
+      !Number.isSafeInteger(revision) ||
+      (revision as number) < 0
+    )
+      throw invalid();
+    validateWidgetJson(config);
+    seen.add(instanceId);
+    instances.push({
+      instanceId,
+      componentType,
+      presetId,
+      configVersion: configVersion as number,
+      revision: revision as number,
+      config: clone(config),
+    } as WidgetInstance);
+  }
+  const layout: WidgetPlacement[] = [];
+  const placed = new Set<string>();
+  for (const raw of rawState.layout) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw invalid();
+    const { instanceId, x, y, width, height } = raw as Record<string, unknown>;
+    if (
+      !identifier(instanceId) ||
+      !seen.has(instanceId) ||
+      placed.has(instanceId) ||
       typeof x !== 'number' ||
       typeof y !== 'number' ||
       typeof width !== 'number' ||
@@ -195,11 +276,6 @@ function validateWorkbenchLayout(value: unknown): WorkbenchLayoutItem[] {
       y + height > 5
     )
       throw invalid();
-    const allowedSize =
-      id === 'notes'
-        ? (width === 1 && height === 1) || (width === 2 && (height === 1 || height === 2))
-        : width === 3 && height === 1;
-    if (!allowedSize) throw invalid();
     if (
       layout.some(
         (item) =>
@@ -210,11 +286,55 @@ function validateWorkbenchLayout(value: unknown): WorkbenchLayoutItem[] {
       )
     )
       throw invalid();
-    seen.add(id);
+    placed.add(instanceId);
     // Select only the canonical fields so callers cannot persist arbitrary data.
-    layout.push({ id, x, y, width, height });
+    layout.push({ instanceId, x, y, width, height });
   }
-  return layout;
+  return { revision: rawState.revision as number, instances, layout };
+}
+
+/** Reject values that JSON would silently drop or coerce before encrypted persistence. */
+function validateWidgetJson(value: unknown): void {
+  const ancestors = new Set<object>();
+  const visit = (current: unknown, depth: number): void => {
+    if (depth > 32) throw new DataError('组件配置嵌套过深。', 'WIDGET_CONFIG');
+    if (current === null || typeof current === 'string' || typeof current === 'boolean') return;
+    if (typeof current === 'number' && Number.isFinite(current)) return;
+    if (!current || typeof current !== 'object' || ancestors.has(current))
+      throw new DataError('组件配置必须是有效的 JSON 数据。', 'WIDGET_CONFIG');
+    const prototype = Object.getPrototypeOf(current);
+    if (!Array.isArray(current) && prototype !== Object.prototype && prototype !== null)
+      throw new DataError('组件配置必须是有效的 JSON 数据。', 'WIDGET_CONFIG');
+    if (Reflect.ownKeys(current).some((key) => typeof key !== 'string'))
+      throw new DataError('组件配置必须是有效的 JSON 数据。', 'WIDGET_CONFIG');
+    ancestors.add(current);
+    if (Array.isArray(current)) {
+      if (
+        Object.keys(current).some(
+          (key) => !/^(0|[1-9]\d*)$/.test(key) || Number(key) >= current.length,
+        )
+      )
+        throw new DataError('组件配置数组不支持附加属性。', 'WIDGET_CONFIG');
+      for (let index = 0; index < current.length; index += 1) {
+        if (!Object.hasOwn(current, index))
+          throw new DataError('组件配置不支持稀疏数组。', 'WIDGET_CONFIG');
+        visit(current[index], depth + 1);
+      }
+    } else {
+      for (const child of Object.values(current)) visit(child, depth + 1);
+    }
+    ancestors.delete(current);
+  };
+  visit(value, 0);
+  if (sizeOf(value) > 64 * 1024) throw new DataError('每个组件配置最多 64 KiB。', 'WIDGET_CONFIG');
+}
+
+export interface RepositoryOptions {
+  databaseName?: string;
+  broadcast?: boolean;
+  defaultWorkbench?: () => WorkbenchState;
+  /** Pure catalog validation; unavailable component types must remain preserved. */
+  validateWorkbench?: (state: WorkbenchState) => WorkbenchState;
 }
 
 function uniqueSpaceName(snapshot: Snapshot, name?: string): string {
@@ -237,10 +357,22 @@ export class TabvoRepository {
   private channel?: BroadcastChannel;
   private readonly databaseName: string;
   private readonly broadcast: boolean;
+  private readonly defaultWorkbench: () => WorkbenchState;
+  private readonly catalogValidator?: RepositoryOptions['validateWorkbench'];
 
-  constructor(options: { databaseName?: string; broadcast?: boolean } = {}) {
+  constructor(options: RepositoryOptions = {}) {
     this.databaseName = options.databaseName ?? DATABASE_NAME;
     this.broadcast = options.broadcast ?? true;
+    this.defaultWorkbench =
+      options.defaultWorkbench ?? (() => ({ revision: 0, instances: [], layout: [] }));
+    this.catalogValidator = options.validateWorkbench;
+  }
+
+  private validateWorkbench(state: unknown): WorkbenchState {
+    const canonical = validateWorkbenchState(state);
+    return this.catalogValidator
+      ? validateWorkbenchState(this.catalogValidator(canonical))
+      : canonical;
   }
 
   private open(): Promise<IDBDatabase> {
@@ -382,12 +514,16 @@ export class TabvoRepository {
         case 'note_history':
           snapshot.noteHistory.push(value as NoteHistory);
           break;
-        case 'sessions':
-          snapshot.sessions.push(value as LocalSession);
+        case 'settings': {
+          const settings = value as Settings;
+          snapshot.settings = {
+            currentSpaceId: settings.currentSpaceId ?? EMPTY_SETTINGS.currentSpaceId,
+            defaultSpaceId: settings.defaultSpaceId ?? EMPTY_SETTINGS.defaultSpaceId,
+            language: settings.language ?? EMPTY_SETTINGS.language,
+            ...(settings.workbench === undefined ? {} : { workbench: settings.workbench }),
+          };
           break;
-        case 'settings':
-          snapshot.settings = value as Settings;
-          break;
+        }
         default:
           throw new DataError('数据库含有未知记录，已停止写入以保护原数据。', 'SCHEMA');
       }
@@ -396,7 +532,6 @@ export class TabvoRepository {
     snapshot.navigation.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
     snapshot.notes.sort((a, b) => b.updatedAt - a.updatedAt);
     snapshot.noteHistory.sort((a, b) => b.createdAt - a.createdAt);
-    snapshot.sessions.sort((a, b) => b.createdAt - a.createdAt);
     return { revision: revision ?? 0, snapshot, fingerprints };
   }
 
@@ -419,7 +554,6 @@ export class TabvoRepository {
     snapshot.navigation.forEach((item) => add('navigation', item.id, item.spaceId, item));
     snapshot.notes.forEach((item) => add('notes', item.id, 'global', item));
     snapshot.noteHistory.forEach((item) => add('note_history', item.id, 'global', item));
-    snapshot.sessions.forEach((item) => add('sessions', item.id, 'local', item));
     add('settings', 'settings', 'local', snapshot.settings);
     return { records: await Promise.all(records), deleted: [...deleted] };
   }
@@ -477,7 +611,8 @@ export class TabvoRepository {
     if (!this.initialization) {
       this.initialization = (async () => {
         const existing = await this.load();
-        if (existing.snapshot.spaces.length) return;
+        if (existing.snapshot.spaces.length && existing.snapshot.settings.workbench !== undefined)
+          return;
         await this.mutate((snapshot) => {
           if (!snapshot.spaces.length) {
             const space: Space = {
@@ -493,6 +628,9 @@ export class TabvoRepository {
               currentSpaceId: space.id,
               defaultSpaceId: space.id,
             };
+          }
+          if (snapshot.settings.workbench === undefined) {
+            snapshot.settings.workbench = this.validateWorkbench(this.defaultWorkbench());
           }
         });
       })();
@@ -665,6 +803,82 @@ export class TabvoRepository {
     });
   }
 
+  /** Move a site within its Space, with source and destination ordering committed together. */
+  async moveNavigation(
+    id: string,
+    options: { folderId: string | null; beforeId?: string | null; expectedSpaceId?: string },
+  ): Promise<void> {
+    await this.ensureInitialized();
+    return this.mutate((snapshot) => {
+      const site = requireNavigationSite(snapshot, id);
+      if (options.expectedSpaceId !== undefined && site.spaceId !== options.expectedSpaceId)
+        throw new DataError('收藏所属的 Space 已发生变化，请刷新后重试。', 'NAVIGATION_SPACE');
+      placeNavigationSite(snapshot, site, options.folderId, options.beforeId);
+    });
+  }
+
+  /** Group root sites, or place a source immediately after a target in its existing folder. */
+  async groupNavigation(
+    sourceId: string,
+    targetId: string,
+    title?: string,
+    expectedSpaceId?: string,
+  ): Promise<NavigationItem> {
+    await this.ensureInitialized();
+    const folderId = makeId();
+    return this.mutate((snapshot) => {
+      const source = requireNavigationSite(snapshot, sourceId);
+      const target = requireNavigationSite(snapshot, targetId);
+      if (
+        expectedSpaceId !== undefined &&
+        (source.spaceId !== expectedSpaceId || target.spaceId !== expectedSpaceId)
+      )
+        throw new DataError('收藏所属的 Space 已发生变化，请刷新后重试。', 'NAVIGATION_SPACE');
+      if (source.id === target.id)
+        throw new DataError('请选择另一个收藏网页进行分组。', 'NAVIGATION_TARGET');
+      if (source.spaceId !== target.spaceId)
+        throw new DataError('只能整理同一 Space 中的收藏。', 'NAVIGATION_SPACE');
+      if (target.folderId !== null) {
+        validateFolder(snapshot, target.spaceId, target.folderId);
+        const siblings = navigationSiblings(snapshot, target.spaceId, target.folderId).filter(
+          (item) => item.id !== source.id,
+        );
+        const targetIndex = siblings.findIndex((item) => item.id === target.id);
+        placeNavigationSite(snapshot, source, target.folderId, siblings[targetIndex + 1]?.id);
+        return snapshot.navigation.find((item) => item.id === target.folderId)!;
+      }
+      const previousFolderId = source.folderId;
+      const root = navigationSiblings(snapshot, target.spaceId, null).filter(
+        (item) => item.id !== source.id,
+      );
+      const folder: NavigationItem = {
+        id: folderId,
+        type: 'folder',
+        title: newNavigationFolderTitle(snapshot, target.spaceId, title),
+        folderId: null,
+        spaceId: target.spaceId,
+        order: target.order,
+      };
+      root.splice(
+        root.findIndex((item) => item.id === target.id),
+        1,
+        folder,
+      );
+      if (previousFolderId !== null)
+        orderNavigation(
+          navigationSiblings(snapshot, source.spaceId, previousFolderId).filter(
+            (item) => item.id !== source.id,
+          ),
+        );
+      target.folderId = folder.id;
+      source.folderId = folder.id;
+      orderNavigation([target, source]);
+      orderNavigation(root);
+      snapshot.navigation.push(folder);
+      return folder;
+    });
+  }
+
   async deleteNavigation(
     id: string,
     options: { moveToFolderId?: string | null } = {},
@@ -687,7 +901,11 @@ export class TabvoRepository {
     });
   }
 
-  async createNote(input: { title?: string; body?: string } = {}): Promise<Note> {
+  async createNote(
+    input: { title?: string; body?: string } = {},
+    source?: NoteSourceUpdate,
+  ): Promise<Note> {
+    const binding = source && { instanceId: source.instanceId, updateConfig: source.updateConfig };
     await this.ensureInitialized();
     const note: Note = {
       id: makeId(),
@@ -696,6 +914,31 @@ export class TabvoRepository {
       updatedAt: Date.now(),
     };
     return this.mutate((snapshot) => {
+      if (binding) {
+        const workbench = snapshot.settings.workbench!;
+        const current = workbench.instances.find((item) => item.instanceId === binding.instanceId);
+        if (!current) throw new DataError('来源组件已不存在，便笺尚未保存。', 'NOT_FOUND');
+        const config = binding.updateConfig(clone(current.config), note.id);
+        const candidate = this.validateWorkbench({
+          ...workbench,
+          instances: workbench.instances.map((item) =>
+            item.instanceId === current.instanceId ? { ...current, config } : item,
+          ),
+        });
+        const canonical = candidate.instances.find(
+          (item) => item.instanceId === current.instanceId,
+        )!;
+        if (serializeWidgetConfig(canonical.config) !== serializeWidgetConfig(current.config))
+          snapshot.settings.workbench = this.validateWorkbench({
+            ...candidate,
+            revision: workbench.revision + 1,
+            instances: candidate.instances.map((item) =>
+              item.instanceId === current.instanceId
+                ? { ...item, revision: current.revision + 1 }
+                : item,
+            ),
+          });
+      }
       snapshot.notes.unshift(clone(note));
       validateNoteSizes(snapshot);
       return note;
@@ -765,54 +1008,8 @@ export class TabvoRepository {
     });
   }
 
-  async saveSession(input: NewSession): Promise<LocalSession> {
-    await this.ensureInitialized();
-    if (!input.tabs.length) throw new DataError('当前没有可保存的标签页。', 'SESSION_EMPTY');
-    if (input.tabs.length > LIMITS.sessionTabs)
-      throw new DataError('每个会话最多保存 500 个标签页。', 'SESSION_TAB_LIMIT');
-    const groups = (input.groups ?? []).map((group) => ({
-      id: String(group.id),
-      title: cleanTitle(group.title, '未命名分组'),
-      ...(group.color ? { color: String(group.color) } : {}),
-    }));
-    if (groups.some((group) => !group.id || /^\d+$/.test(group.id)))
-      throw new DataError('会话分组必须使用 Tabvo 的自有 ID。', 'SESSION_GROUP');
-    const session: LocalSession = {
-      id: makeId(),
-      title: cleanTitle(input.title, '本机会话'),
-      createdAt: Date.now(),
-      groups,
-      // Explicit field selection prevents transient browser tabId/groupId from reaching storage.
-      tabs: input.tabs.map((tab, index) => {
-        if (tab.group && !groups.some((group) => group.id === tab.group))
-          throw new DataError('会话包含未定义的自有分组。', 'SESSION_GROUP');
-        return {
-          url: normalizeSessionUrl(tab.url),
-          title: cleanTitle(tab.title, tab.url),
-          pinned: Boolean(tab.pinned),
-          order: index,
-          ...(tab.group ? { group: tab.group } : {}),
-        };
-      }),
-    };
-    return this.mutate((snapshot) => {
-      snapshot.sessions.unshift(clone(session));
-      validateSessionSizes(snapshot.sessions);
-      return session;
-    });
-  }
-
-  async deleteSession(id: string): Promise<void> {
-    await this.ensureInitialized();
-    return this.mutate((snapshot) => {
-      snapshot.sessions = snapshot.sessions.filter((item) => item.id !== id);
-    });
-  }
-
   async updateSettings(
-    patch: Partial<
-      Pick<Settings, 'currentSpaceId' | 'language' | 'searchEngine' | 'workbenchLayout'>
-    >,
+    patch: Partial<Pick<Settings, 'currentSpaceId' | 'language'>>,
   ): Promise<Settings> {
     await this.ensureInitialized();
     return this.mutate((snapshot) => {
@@ -824,15 +1021,176 @@ export class TabvoRepository {
         if (!['zh-CN', 'en'].includes(patch.language)) throw new DataError('不支持的语言。');
         snapshot.settings.language = patch.language;
       }
-      if (patch.searchEngine !== undefined) {
-        if (!['google', 'bing', 'duckduckgo'].includes(patch.searchEngine))
-          throw new DataError('不支持的搜索引擎。');
-        snapshot.settings.searchEngine = patch.searchEngine;
-      }
-      if (patch.workbenchLayout !== undefined) {
-        snapshot.settings.workbenchLayout = validateWorkbenchLayout(patch.workbenchLayout);
-      }
       return snapshot.settings;
+    });
+  }
+
+  /** Commit the instance and its occupied cells together; IDs are generated by the host. */
+  async createWidget(
+    instance: WidgetInstance,
+    placement: WidgetPlacement,
+  ): Promise<WidgetInstance> {
+    await this.ensureInitialized();
+    validateWidgetJson(instance.config);
+    const input = clone(instance);
+    const cells = clone(placement);
+    return this.mutate((snapshot) => {
+      const workbench = snapshot.settings.workbench!;
+      if (workbench.instances.some((item) => item.instanceId === input.instanceId))
+        throw new DataError('这个组件实例已存在。', 'WIDGET_EXISTS');
+      if (input.revision !== 0 || cells.instanceId !== input.instanceId)
+        throw new DataError('新组件实例的版本或布局无效。', 'WORKBENCH_LAYOUT');
+      const next = this.validateWorkbench({
+        revision: workbench.revision + 1,
+        instances: [...workbench.instances, input],
+        layout: [...workbench.layout, cells],
+      });
+      snapshot.settings.workbench = next;
+      return next.instances.find((item) => item.instanceId === input.instanceId)!;
+    });
+  }
+
+  private requireWidget(
+    workbench: WorkbenchState,
+    instanceId: string,
+    expectedRevision: number,
+  ): WidgetInstance {
+    const instance = workbench.instances.find((item) => item.instanceId === instanceId);
+    if (!instance) throw new DataError('这个组件实例已不存在。', 'NOT_FOUND');
+    if (
+      !Number.isSafeInteger(expectedRevision) ||
+      expectedRevision < 0 ||
+      instance.revision !== expectedRevision
+    )
+      throw new DataError('组件已在其他页面修改，请刷新后重试。', 'WIDGET_REVISION');
+    return instance;
+  }
+
+  async removeWidget(instanceId: string, expectedRevision: number): Promise<void> {
+    await this.ensureInitialized();
+    return this.mutate((snapshot) => {
+      const workbench = snapshot.settings.workbench!;
+      this.requireWidget(workbench, instanceId, expectedRevision);
+      snapshot.settings.workbench = this.validateWorkbench({
+        revision: workbench.revision + 1,
+        instances: workbench.instances.filter((item) => item.instanceId !== instanceId),
+        layout: workbench.layout.filter((item) => item.instanceId !== instanceId),
+      });
+    });
+  }
+
+  async updateWidgetConfig(
+    instanceId: string,
+    config: WidgetInstance['config'],
+    expectedRevision: number,
+  ): Promise<WidgetInstance> {
+    await this.ensureInitialized();
+    validateWidgetJson(config);
+    const input = clone(config);
+    return this.mutate((snapshot) => {
+      const workbench = snapshot.settings.workbench!;
+      const current = this.requireWidget(workbench, instanceId, expectedRevision);
+      const next = this.validateWorkbench({
+        revision: workbench.revision + 1,
+        instances: workbench.instances.map((item) =>
+          item.instanceId === instanceId
+            ? { ...current, config: input, revision: current.revision + 1 }
+            : item,
+        ),
+        layout: workbench.layout,
+      });
+      snapshot.settings.workbench = next;
+      return next.instances.find((item) => item.instanceId === instanceId)!;
+    });
+  }
+
+  async changeWidgetPreset(
+    instanceId: string,
+    presetId: string,
+    placement: WidgetPlacement,
+    expectedRevision: number,
+  ): Promise<WidgetInstance> {
+    await this.ensureInitialized();
+    const cells = clone(placement);
+    return this.mutate((snapshot) => {
+      const workbench = snapshot.settings.workbench!;
+      const current = this.requireWidget(workbench, instanceId, expectedRevision);
+      if (cells.instanceId !== instanceId)
+        throw new DataError('组件预设与布局不匹配。', 'WORKBENCH_LAYOUT');
+      const next = this.validateWorkbench({
+        revision: workbench.revision + 1,
+        instances: workbench.instances.map((item) =>
+          item.instanceId === instanceId
+            ? { ...current, presetId, revision: current.revision + 1 }
+            : item,
+        ),
+        layout: workbench.layout.map((item) => (item.instanceId === instanceId ? cells : item)),
+      });
+      snapshot.settings.workbench = next;
+      return next.instances.find((item) => item.instanceId === instanceId)!;
+    });
+  }
+
+  /** Layout-only writes are merged into the newest instances on every CAS attempt. */
+  async saveWorkbenchLayout(layout: readonly WidgetPlacement[]): Promise<void> {
+    await this.ensureInitialized();
+    const cells = clone(layout);
+    return this.mutate((snapshot) => {
+      snapshot.settings.workbench = this.validateWorkbench({
+        revision: snapshot.settings.workbench!.revision + 1,
+        instances: snapshot.settings.workbench!.instances,
+        layout: cells,
+      });
+    });
+  }
+
+  /** Finish a complete edit draft only if no other page changed this workbench. */
+  async saveWorkbench(
+    state: WorkbenchState,
+    expectedWorkbenchRevision: number,
+  ): Promise<WorkbenchState> {
+    await this.ensureInitialized();
+    if (!state || !Array.isArray(state.instances) || !Array.isArray(state.layout))
+      throw new DataError('工作台实例和布局必须为数组。', 'WORKBENCH_LAYOUT');
+    for (const instance of state.instances) {
+      if (!instance || typeof instance !== 'object')
+        throw new DataError('工作台实例无效。', 'WORKBENCH_LAYOUT');
+      validateWidgetJson(instance.config);
+    }
+    const input = clone(state);
+    return this.mutate((snapshot) => {
+      const current = snapshot.settings.workbench!;
+      if (
+        !Number.isSafeInteger(expectedWorkbenchRevision) ||
+        expectedWorkbenchRevision < 0 ||
+        current.revision !== expectedWorkbenchRevision
+      )
+        throw new DataError('工作台已在其他页面修改，请刷新后重试。', 'WORKBENCH_REVISION');
+      const previous = new Map(current.instances.map((item) => [item.instanceId, item]));
+      const candidate = this.validateWorkbench({
+        ...input,
+        revision: current.revision + 1,
+        instances: input.instances.map((item) => {
+          const before = previous.get(item.instanceId);
+          if (before && before.componentType !== item.componentType)
+            throw new DataError('组件实例的类型不可更改，请创建新实例。', 'WIDGET_TYPE');
+          return { ...item, revision: before?.revision ?? 0 };
+        }),
+      });
+      const next = this.validateWorkbench({
+        ...candidate,
+        instances: candidate.instances.map((item) => {
+          const before = previous.get(item.instanceId);
+          const changed =
+            before &&
+            (before.presetId !== item.presetId ||
+              before.configVersion !== item.configVersion ||
+              serializeWidgetConfig(before.config) !== serializeWidgetConfig(item.config));
+          return { ...item, revision: before ? before.revision + (changed ? 1 : 0) : 0 };
+        }),
+      });
+      snapshot.settings.workbench = next;
+      return next;
     });
   }
 
@@ -847,21 +1205,16 @@ export class TabvoRepository {
   }
 }
 
-export const repository = new TabvoRepository();
-
 export type {
   Snapshot,
   Space,
   Note,
   NoteHistory,
   NavigationItem,
-  LocalSession,
   Settings,
-  SessionTab,
-  SessionGroup,
   NewNavigation,
-  NewSession,
-  WorkbenchWidgetId,
-  WorkbenchLayoutItem,
+  WorkbenchState,
+  WidgetInstance,
+  WidgetPlacement,
 } from './types';
-export type { NavigationItem as Navigation, LocalSession as Session } from './types';
+export type { NavigationItem as Navigation } from './types';

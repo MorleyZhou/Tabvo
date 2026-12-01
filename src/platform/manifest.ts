@@ -7,8 +7,8 @@ export function createManifest(target: string) {
     version: '0.1.0',
     permissions: firefox
       ? ['storage', 'activeTab', 'search']
-      : ['storage', 'activeTab', 'search', 'sidePanel'],
-    optional_permissions: ['tabs', 'tabGroups'],
+      : ['storage', 'activeTab', 'search', 'sidePanel', 'favicon'],
+    optional_permissions: ['tabs'],
     // No host grants, remote scripts, telemetry, or privileged content scripts.
     host_permissions: [],
     content_security_policy: {
@@ -22,8 +22,7 @@ export function createManifest(target: string) {
       128: 'icon/128.png',
     },
     action: {
-      default_title: 'Tabvo · Quick add',
-      default_popup: 'popup.html',
+      default_title: 'Tabvo · Sidebar',
       default_icon: { 16: 'icon/16.png', 32: 'icon/32.png' },
     },
     chrome_url_overrides: { newtab: 'newtab.html' },
@@ -38,7 +37,7 @@ export function createManifest(target: string) {
           browser_specific_settings: {
             gecko: {
               id: 'tabvo@tabvo.local',
-              strict_min_version: '121.0',
+              strict_min_version: '128.0',
               data_collection_permissions: { required: ['none'] },
             },
           },

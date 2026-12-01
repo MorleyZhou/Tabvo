@@ -1,0 +1,53 @@
+@layer utilities {
+  .workspace-menu[data-slot] {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 224px;
+    max-height: var(--available-height, 80vh);
+    padding: 8px;
+    overflow-y: auto;
+    border-radius: 12px;
+  }
+  .workspace-menu-item[data-slot] {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-shrink: 0;
+    min-height: 44px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    outline: none;
+    font-size: 13px;
+    line-height: 20px;
+    cursor: pointer;
+  }
+  .workspace-menu-item[data-slot]:is([data-highlighted], [data-open]) {
+    background: var(--paper, #f7f2e9);
+  }
+  .workspace-menu-item[data-slot][data-disabled] {
+    opacity: 0.4;
+    cursor: default;
+  }
+  .workspace-menu-item[data-slot='context-menu-sub-trigger'] > svg {
+    width: 14px;
+    height: 14px;
+  }
+  .workspace-menu-radio[data-slot] > span:first-child {
+    position: static;
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 13px;
+    width: 13px;
+    height: 13px;
+  }
+  .workspace-menu-radio[data-slot] > span:first-child svg {
+    width: 13px;
+    height: 13px;
+  }
+  .workspace-menu-separator[data-slot] {
+    height: 1px;
+    margin: 5px 0;
+    background: var(--border);
+  }
+}

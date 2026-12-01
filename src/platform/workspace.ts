@@ -1,12 +1,30 @@
 import { browser } from 'wxt/browser';
+import { updateBrowserContextWindow } from './browser';
+import type { ComponentDocumentRoute } from '../widget-system/contract';
 
-export type WorkspaceRoute =
-  { kind: 'home' } | { kind: 'note'; noteId: string } | { kind: 'new-note' } | { kind: 'settings' };
+export type WorkspaceRoute = { kind: 'home' } | { kind: 'settings' } | ComponentDocumentRoute;
 
-const NOTE_ID = /^[A-Za-z0-9_-]{1,100}$/;
+const ITEM_ID = /^[A-Za-z0-9_-]{1,100}$/;
+const COMPONENT_ID = /^[a-z][a-z0-9.-]{0,63}$/;
+const INSTANCE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 export const WORKSPACE_PAGE_PREFIX = 'tabvo:workspace-page:';
 export const WORKSPACE_PAGE_TTL = 30 * 60 * 1_000;
 const STARTING_TTL = 5_000;
+
+function sidebarLinkSuffix(route: ComponentDocumentRoute): string {
+  const link = route.sidebarLink;
+  if (!link) return '';
+  if (
+    typeof link.token !== 'string' ||
+    !ITEM_ID.test(link.token) ||
+    (link.sourceInstanceId !== undefined &&
+      (typeof link.sourceInstanceId !== 'string' || !INSTANCE_ID.test(link.sourceInstanceId)))
+  )
+    throw new Error('Invalid workspace sidebar link.');
+  const params = new URLSearchParams({ link: link.token });
+  if (link.sourceInstanceId) params.set('source', link.sourceInstanceId);
+  return `?${params}`;
+}
 
 export function buildWorkspaceHash(route: WorkspaceRoute = { kind: 'home' }): string {
   switch (route.kind) {
@@ -14,12 +32,18 @@ export function buildWorkspaceHash(route: WorkspaceRoute = { kind: 'home' }): st
       return '#/';
     case 'settings':
       return '#settings';
-    case 'new-note':
-      return '#notes/new';
-    case 'note':
-      if (typeof route.noteId !== 'string' || !NOTE_ID.test(route.noteId) || route.noteId === 'new')
-        throw new Error('Invalid note route.');
-      return `#notes/${route.noteId}`;
+    case 'new-component':
+      if (!COMPONENT_ID.test(route.componentType)) throw new Error('Invalid component route.');
+      return `#components/${route.componentType}/new${sidebarLinkSuffix(route)}`;
+    case 'component':
+      if (
+        !COMPONENT_ID.test(route.componentType) ||
+        typeof route.itemId !== 'string' ||
+        !ITEM_ID.test(route.itemId) ||
+        route.itemId === 'new'
+      )
+        throw new Error('Invalid component document route.');
+      return `#components/${route.componentType}/${route.itemId}${sidebarLinkSuffix(route)}`;
     default:
       throw new Error('Invalid workspace route.');
   }
@@ -28,9 +52,30 @@ export function buildWorkspaceHash(route: WorkspaceRoute = { kind: 'home' }): st
 /** Unknown or malformed hashes always fall back to the local workbench home. */
 export function readWorkspaceRoute(hash: string = globalThis.location?.hash ?? ''): WorkspaceRoute {
   if (hash === '#settings') return { kind: 'settings' };
-  if (hash === '#notes/new') return { kind: 'new-note' };
-  const match = /^#notes\/([A-Za-z0-9_-]{1,100})$/.exec(hash);
-  return match ? { kind: 'note', noteId: match[1]! } : { kind: 'home' };
+  const match = /^#components\/([a-z][a-z0-9.-]{0,63})\/([A-Za-z0-9_-]{1,100})(?:\?([^#]*))?$/.exec(
+    hash,
+  );
+  if (!match) return { kind: 'home' };
+  const route: ComponentDocumentRoute =
+    match[2] === 'new'
+      ? { kind: 'new-component', componentType: match[1]! }
+      : { kind: 'component', componentType: match[1]!, itemId: match[2]! };
+  if (match[3] !== undefined) {
+    const query = new URLSearchParams(match[3]);
+    const token = query.get('link'),
+      sourceInstanceId = query.get('source');
+    if (
+      !token ||
+      !ITEM_ID.test(token) ||
+      query.getAll('link').length !== 1 ||
+      query.getAll('source').length > 1 ||
+      [...query.keys()].some((key) => key !== 'link' && key !== 'source') ||
+      (sourceInstanceId !== null && !INSTANCE_ID.test(sourceInstanceId))
+    )
+      return { kind: 'home' };
+    return { ...route, sidebarLink: { token, ...(sourceInstanceId ? { sourceInstanceId } : {}) } };
+  }
+  return route;
 }
 
 interface WorkspaceTab {
@@ -163,6 +208,7 @@ export function registerWorkspacePage(
     )
       return;
     current = { tabId: tab.id, windowId: tab.windowId, pageToken, updatedAt: Date.now() };
+    updateBrowserContextWindow(tab.windowId);
     await api.storage.session.set({ [pageKey(tab.id)]: current });
   };
   const refreshQuietly = () => {
@@ -224,6 +270,7 @@ export function registerWorkspacePage(
   const onAttached = (tabId: number, info: { newWindowId: number }) => {
     if (current?.tabId === tabId) {
       current = { ...current, windowId: info.newWindowId };
+      updateBrowserContextWindow(info.newWindowId);
       refreshQuietly();
     }
   };
@@ -266,10 +313,6 @@ export async function openWorkspace(route: WorkspaceRoute = { kind: 'home' }): P
   if (!response || response.requestId !== requestId || response.ok !== true) {
     throw new Error(response?.error || 'The Tabvo workspace could not be opened.');
   }
-}
-
-export function openWorkspaceNote(noteId?: string): Promise<void> {
-  return openWorkspace(noteId === undefined ? { kind: 'new-note' } : { kind: 'note', noteId });
 }
 
 /** Background-owned serialization. Reconstructed from native contexts/session after restart. */

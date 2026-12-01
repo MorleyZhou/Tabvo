@@ -7,7 +7,6 @@ import {
   createWorkspaceBroker,
   isWorkspaceDocument,
   openWorkspace,
-  openWorkspaceNote,
   registerWorkspacePage,
   type WorkspaceApi,
 } from '../src/platform/workspace';
@@ -156,45 +155,73 @@ beforeEach(() => {
 describe('workspace routes', () => {
   it.each([
     [{ kind: 'home' } as const, '#/'],
-    [{ kind: 'new-note' } as const, '#notes/new'],
-    [{ kind: 'note', noteId: 'note-123' } as const, '#notes/note-123'],
+    [{ kind: 'new-component', componentType: 'notes' } as const, '#components/notes/new'],
+    [
+      { kind: 'component', componentType: 'notes', itemId: 'note-123' } as const,
+      '#components/notes/note-123',
+    ],
     [{ kind: 'settings' } as const, '#settings'],
+    [
+      { kind: 'component', componentType: 'reader.rss', itemId: 'entry-1' } as const,
+      '#components/reader.rss/entry-1',
+    ],
   ])('round-trips the fixed route %j', (route, hash) => {
     expect(buildWorkspaceHash(route)).toBe(hash);
     expect(readWorkspaceRoute(hash)).toEqual(route);
   });
   it('refuses executable, escaped, nested or ambiguous IDs', () => {
     for (const hash of [
-      '#notes/../../settings',
-      '#notes/%3Cscript%3E',
-      '#notes/a/b',
-      '#notes/new?script=1',
+      '#components/notes/../../settings',
+      '#components/notes/%3Cscript%3E',
+      '#components/notes/a/b',
+      '#components/notes/new?script=1',
       '#https://example.com',
+      '#notes/note-1',
+      '#components/Notes/note-1',
+      '#components/notes/note-1/extra',
     ])
       expect(readWorkspaceRoute(hash)).toEqual({ kind: 'home' });
-    for (const noteId of ['javascript:alert(1)', '../x', 'a/b', 'new', 'a'.repeat(101)])
-      expect(() => buildWorkspaceHash({ kind: 'note', noteId })).toThrow();
+    for (const itemId of ['javascript:alert(1)', '../x', 'a/b', 'new', 'a'.repeat(101)])
+      expect(() =>
+        buildWorkspaceHash({ kind: 'component', componentType: 'notes', itemId }),
+      ).toThrow();
+    for (const componentType of [
+      'javascript:alert(1)',
+      '../notes',
+      'notes/extra',
+      'Notes',
+      'a'.repeat(65),
+    ]) {
+      expect(() =>
+        buildWorkspaceHash({ kind: 'component', componentType, itemId: 'note-1' }),
+      ).toThrow();
+      expect(() => buildWorkspaceHash({ kind: 'new-component', componentType })).toThrow();
+    }
     expect(isWorkspaceDocument('moz-extension://other/newtab.html', BASE)).toBe(false);
     expect(isWorkspaceDocument(`${BASE}.evil`, BASE)).toBe(false);
     expect(isWorkspaceDocument(`${BASE}?redirect=https://example.com`, BASE)).toBe(false);
-    expect(isWorkspaceDocument(`${BASE}#notes/note-1`, BASE)).toBe(true);
+    expect(isWorkspaceDocument(`${BASE}#components/notes/note-1`, BASE)).toBe(true);
   });
   it('asks the background to open a route in the freshly read caller window', async () => {
     native.runtime.sendMessage.mockImplementation(async (request: { requestId: string }) => ({
       ok: true,
       requestId: request.requestId,
     }));
-    await openWorkspaceNote('note-1');
+    await openWorkspace({ kind: 'component', componentType: 'notes', itemId: 'note-1' });
     expect(native.runtime.sendMessage).toHaveBeenLastCalledWith(
       expect.objectContaining({
         type: 'tabvo:workspace-open',
         windowId: 7,
-        route: { kind: 'note', noteId: 'note-1' },
+        route: { kind: 'component', componentType: 'notes', itemId: 'note-1' },
       }),
     );
-    await openWorkspaceNote();
+    native.windows.getCurrent.mockResolvedValueOnce({ id: 8 });
+    await openWorkspace({ kind: 'new-component', componentType: 'notes' });
     expect(native.runtime.sendMessage).toHaveBeenLastCalledWith(
-      expect.objectContaining({ route: { kind: 'new-note' } }),
+      expect.objectContaining({
+        windowId: 8,
+        route: { kind: 'new-component', componentType: 'notes' },
+      }),
     );
     await openWorkspace({ kind: 'settings' });
     expect(native.runtime.sendMessage).toHaveBeenLastCalledWith(
@@ -211,8 +238,13 @@ describe('same-window workspace reuse', () => {
       { contextType: 'TAB', tabId: 1, windowId: 7, documentUrl: BASE, frameId: 0 },
     ]);
     const broker = createWorkspaceBroker(api, () => NOW);
-    expect(await broker.open({ kind: 'note', noteId: 'note-1' }, 7)).toBe(1);
-    expect(api.tabs.update).toHaveBeenCalledWith(1, { url: `${BASE}#notes/note-1`, active: true });
+    expect(
+      await broker.open({ kind: 'component', componentType: 'notes', itemId: 'note-1' }, 7),
+    ).toBe(1);
+    expect(api.tabs.update).toHaveBeenCalledWith(1, {
+      url: `${BASE}#components/notes/note-1`,
+      active: true,
+    });
     expect(api.tabs.create).not.toHaveBeenCalled();
     expect(api.windows.update).toHaveBeenCalledWith(7, { focused: true });
   });
@@ -289,8 +321,8 @@ describe('same-window workspace reuse', () => {
     Reflect.deleteProperty(api.runtime, 'getContexts');
     const broker = createWorkspaceBroker(api, () => NOW);
     const [first, second] = await Promise.all([
-      broker.open({ kind: 'note', noteId: 'first' }, 7),
-      broker.open({ kind: 'note', noteId: 'second' }, 7),
+      broker.open({ kind: 'component', componentType: 'notes', itemId: 'first' }, 7),
+      broker.open({ kind: 'component', componentType: 'notes', itemId: 'second' }, 7),
     ]);
     expect(first).toBe(second);
     expect(api.tabs.create).toHaveBeenCalledOnce();

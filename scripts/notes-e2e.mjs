@@ -3,6 +3,13 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
+// The draft-entry assertions below follow the current explicit-save model.
+// This source adaptation has not been run against a browser in this change;
+// earlier e2e.json files are historical, not acceptance of this flow.
+// Card entry now automatically links the native sidebar. This script checks
+// draft/persistence only; it does not attach to or validate the native panel,
+// its selected list, or independent sidebar Back behavior.
+
 await mkdir('test-results/notes', { recursive: true });
 const extension = resolve('.output/chrome-mv3');
 const profile = await mkdtemp(resolve('test-results/notes-profile-'));
@@ -50,6 +57,28 @@ async function editExisting(page) {
   await page.getByRole('button', { name: '编辑便笺', exact: true }).click();
   await page.getByLabel('便笺正文', { exact: true }).waitFor();
 }
+const noteRoutePath = (page) => new URL(page.url()).hash.split('?')[0];
+async function storedNoteCount(page) {
+  return page.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const opening = indexedDB.open('tabvo-vault');
+        opening.onerror = () => reject(opening.error);
+        opening.onsuccess = () => {
+          const database = opening.result;
+          const request = database.transaction('records').objectStore('records').getAll();
+          request.onerror = () => {
+            database.close();
+            reject(request.error);
+          };
+          request.onsuccess = () => {
+            database.close();
+            resolve(request.result.filter((record) => record.namespace === 'notes').length);
+          };
+        };
+      }),
+  );
+}
 try {
   const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
   const base = `chrome-extension://${new URL(worker.url()).host}`;
@@ -59,11 +88,48 @@ try {
   let noteId;
   const title = '关闭工作台即保存验收';
   const body = '此正文在 input 事件后立即关闭工作台标签，未等保存确认。';
+  await check(
+    'blank note entry, typing, blur and returning home create no record before explicit Save',
+    async () => {
+      const count = await storedNoteCount(page);
+      await page.getByRole('button', { name: '打开便笺工作台', exact: true }).click();
+      await page.getByLabel('便笺正文', { exact: true }).waitFor();
+      assert.equal(noteRoutePath(page), '#components/notes/new');
+      assert.equal(await page.getByLabel('便笺标题', { exact: true }).inputValue(), '');
+      assert.equal(await page.getByLabel('便笺正文', { exact: true }).inputValue(), '');
+      assert.equal(await storedNoteCount(page), count);
+      await page.getByLabel('便笺标题', { exact: true }).fill('未保存草稿');
+      await page.getByLabel('便笺正文', { exact: true }).fill('输入与失焦不应创建便笺');
+      await page.getByRole('button', { name: '保存', exact: true }).focus();
+      await page.waitForTimeout(250);
+      assert.equal(await storedNoteCount(page), count);
+      await page.getByRole('button', { name: '返回工作台', exact: true }).click();
+      await page.getByLabel('工作台网格', { exact: true }).waitFor();
+      assert.equal(await storedNoteCount(page), count);
+    },
+  );
   await check('workspace input survives closing its tab before save acknowledgement', async () => {
     await page.getByRole('button', { name: '新建便笺', exact: true }).click();
     await page.getByLabel('便笺正文', { exact: true }).waitFor();
-    await until(() => Promise.resolve(/^#notes\/(?!new$)[^/]+$/.test(new URL(page.url()).hash)));
-    noteId = decodeURIComponent(new URL(page.url()).hash.slice('#notes/'.length));
+    await page.getByLabel('便笺标题', { exact: true }).fill('已显式创建的测试便笺');
+    await page.getByLabel('便笺正文', { exact: true }).fill('首次保存后的已有记录');
+    await page.getByRole('button', { name: '保存', exact: true }).click();
+    await until(() =>
+      Promise.resolve(
+        /^#components\/notes\/(?!new$)[A-Za-z0-9_-]{1,100}$/.test(noteRoutePath(page)),
+      ),
+    );
+    noteId = decodeURIComponent(noteRoutePath(page).slice('#components/notes/'.length));
+    await until(async () => {
+      if (await page.locator('.note-reader-body').count()) {
+        await editExisting(page);
+        return true;
+      }
+      return (
+        (await page.locator('.note-status').count()) > 0 &&
+        (await page.locator('.note-status').getAttribute('data-save-status')) === 'saved'
+      );
+    });
     await saved(page);
 
     // A separate extension document owns the transaction. Closing the actual
@@ -118,7 +184,7 @@ try {
     await lockPage.evaluate(() => window.__tabvoNotesReviewRelease());
 
     page = await context.newPage();
-    await page.goto(`${base}/newtab.html#notes/${encodeURIComponent(noteId)}`);
+    await page.goto(`${base}/newtab.html#components/notes/${encodeURIComponent(noteId)}`);
     await page.locator('.note-reader-body').waitFor();
     await until(() =>
       page
@@ -165,7 +231,7 @@ try {
       assert.equal(await page.locator('.note-reader-body').count(), 0);
       await page.getByRole('button', { name: '版本历史', exact: true }).click();
       await rejected(page);
-      assert.equal(await page.locator('.history-list').count(), 0);
+      assert.equal(await page.locator('.notes-history-list').count(), 0);
       await page.screenshot({ path: 'test-results/notes/rejected-draft.png' });
     },
   );
@@ -177,8 +243,12 @@ try {
       await page.evaluate(() => {
         location.hash = '#/';
       });
-      await page.getByRole('button', { name: title, exact: true }).waitFor();
-      await page.getByRole('button', { name: title, exact: true }).click();
+      await page.getByLabel('工作台网格', { exact: true }).waitFor();
+      // The card opens a blank draft. Reopen this existing record through an
+      // explicit document route to exercise forced navigation and draft recovery.
+      await page.evaluate((id) => {
+        location.hash = `#components/notes/${encodeURIComponent(id)}`;
+      }, noteId);
       await page.getByLabel('便笺正文', { exact: true }).waitFor();
       assert.equal(await page.locator('.note-reader-body').count(), 0);
       await rejected(page);
@@ -199,7 +269,7 @@ try {
     'multiple workspace tabs refresh clean editors and preserve rejected active input',
     async () => {
       const second = await context.newPage();
-      await second.goto(`${base}/newtab.html#notes/${encodeURIComponent(noteId)}`);
+      await second.goto(`${base}/newtab.html#components/notes/${encodeURIComponent(noteId)}`);
       await editExisting(second);
       const secondBody = second.getByLabel('便笺正文', { exact: true });
       await textarea.fill('本页面先前保存的版本');

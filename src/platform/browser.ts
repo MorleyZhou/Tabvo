@@ -1,5 +1,5 @@
 import { browser } from 'wxt/browser';
-import { searchWithEngine, type SearchEngineId } from './search';
+import { DEFAULT_SEARCH_ENGINE, searchWithEngine, type SearchEngineId } from './search';
 
 export interface SidebarRequest {
   requestId: string;
@@ -15,12 +15,14 @@ export interface SidePanelInfo {
 export interface OptionalPanelApis {
   sidePanel?: {
     open(options: { windowId: number }): Promise<void>;
+    setPanelBehavior?(behavior: { openPanelOnActionClick: boolean }): Promise<void>;
     close?(options: { windowId: number }): Promise<void>;
     onClosed?: { addListener(listener: (info: SidePanelInfo) => void): void };
   };
   sidebarAction?: {
     open(): Promise<void>;
     close(): Promise<void>;
+    toggle?(): Promise<void>;
   };
 }
 
@@ -29,27 +31,27 @@ export const SIDEBAR_REQUEST_TTL = 15_000;
 let contextWindowId: number | undefined;
 let contextPromise: Promise<void> | undefined;
 let lastActivatedAt = 0;
-let nativeGroupsSupported: boolean | undefined;
+let sidebarWrites: Promise<unknown> = Promise.resolve();
 
 function panelApis(): OptionalPanelApis {
   return browser as unknown as OptionalPanelApis;
+}
+
+/** Workspace tab attachment events keep the gesture-safe cached window current. */
+export function updateBrowserContextWindow(windowId: number): void {
+  if (!Number.isInteger(windowId) || windowId < 0) throw new Error('Invalid browser window.');
+  contextWindowId = windowId;
 }
 
 /** Call at UI mount, so no await is needed between a click and sidePanel.open. */
 export function prepareBrowserContext(): Promise<void> {
   if (contextWindowId !== undefined) return Promise.resolve();
   if (!contextPromise) {
-    const runtime = browser.runtime as unknown as {
-      getBrowserInfo?: () => Promise<{ version: string }>;
-    };
-    const groupsSupport = runtime.getBrowserInfo
-      ? runtime.getBrowserInfo().then((info) => Number.parseInt(info.version, 10) >= 139)
-      : Promise.resolve(true); // Chromium/Edge baseline already supports groups.
-    contextPromise = Promise.all([browser.windows.getCurrent(), groupsSupport])
-      .then(([window, supportsGroups]) => {
+    contextPromise = browser.windows
+      .getCurrent()
+      .then((window) => {
         if (window.id === undefined) throw new Error('Cannot determine this browser window.');
-        contextWindowId = window.id;
-        nativeGroupsSupported = supportsGroups;
+        contextWindowId ??= window.id;
         // Register before the database/UI finishes loading. A rapid close must not
         // leave an unconsumed route to replay when the user reopens the panel.
         if (
@@ -75,13 +77,6 @@ export function prepareBrowserContext(): Promise<void> {
   return contextPromise;
 }
 
-/** Capability, not cached authorization. Optional API namespaces may be absent until granted. */
-export function supportsNativeGroups(): boolean | undefined {
-  if (nativeGroupsSupported !== undefined) return nativeGroupsSupported;
-  const runtime = browser.runtime as unknown as { getBrowserInfo?: unknown };
-  return runtime.getBrowserInfo ? undefined : true;
-}
-
 export function validSidebarRequest(
   value: unknown,
   windowId: number,
@@ -103,31 +98,64 @@ export function validSidebarRequest(
   );
 }
 
-/** Must be invoked directly in the click handler, before any awaited operation. */
-export function openSidebarView(id: string, params: Record<string, unknown> = {}): Promise<void> {
+function createSidebarRequest(id: string, params: Record<string, unknown>): SidebarRequest {
   if (contextWindowId === undefined) {
-    return Promise.reject(new Error('Tabvo is still preparing this window. Please try again.'));
+    throw new Error('Tabvo is still preparing this window. Please try again.');
   }
   if (!/^[a-z][a-z0-9-]{0,63}$/.test(id)) {
-    return Promise.reject(new Error('Invalid sidebar view.'));
+    throw new Error('Invalid sidebar view.');
   }
   // Transport only small routing parameters, never document bodies or snapshots.
   if (JSON.stringify(params).length > 2_048) {
-    return Promise.reject(new Error('Sidebar routing parameters are too large.'));
+    throw new Error('Sidebar routing parameters are too large.');
   }
-  const request: SidebarRequest = {
+  return {
     requestId: crypto.randomUUID(),
     id,
     params,
     windowId: contextWindowId,
     createdAt: Date.now(),
   };
+}
+
+function writeSidebarRequest(request: SidebarRequest): Promise<void> {
+  const result = sidebarWrites.then(() =>
+    browser.storage.session.set({
+      [`${SIDEBAR_REQUEST_PREFIX}${request.windowId}`]: request,
+    }),
+  );
+  sidebarWrites = result.catch(() => undefined);
+  return result;
+}
+
+/** Update an already-open sidebar without requesting native visibility or stealing focus. */
+export function publishSidebarView(
+  id: string,
+  params: Record<string, unknown> = {},
+): Promise<void> {
+  if (contextWindowId === undefined)
+    return prepareBrowserContext().then(() => publishSidebarView(id, params));
+  try {
+    return writeSidebarRequest(createSidebarRequest(id, params));
+  } catch (error) {
+    return Promise.reject(error);
+  }
+}
+
+/** Must be invoked directly in the click handler, before any awaited operation. */
+export function openSidebarView(id: string, params: Record<string, unknown> = {}): Promise<void> {
+  let request: SidebarRequest;
+  try {
+    request = createSidebarRequest(id, params);
+  } catch (error) {
+    return Promise.reject(error);
+  }
   const apis = panelApis();
   let opening: Promise<void>;
   try {
     // Intentionally before storage, messaging or any await: preserve the gesture.
     if (apis.sidebarAction?.open) opening = apis.sidebarAction.open();
-    else if (apis.sidePanel?.open) opening = apis.sidePanel.open({ windowId: contextWindowId });
+    else if (apis.sidePanel?.open) opening = apis.sidePanel.open({ windowId: request.windowId });
     else
       return Promise.reject(
         new Error(
@@ -138,7 +166,7 @@ export function openSidebarView(id: string, params: Record<string, unknown> = {}
     return Promise.reject(error);
   }
   const key = `${SIDEBAR_REQUEST_PREFIX}${contextWindowId}`;
-  return Promise.all([opening, browser.storage.session.set({ [key]: request })])
+  return Promise.all([opening, writeSidebarRequest(request)])
     .then(() => undefined)
     .catch(async (error) => {
       const current = (await browser.storage.session.get(key))[key] as SidebarRequest | undefined;
@@ -163,7 +191,7 @@ export function subscribeSidebarRequests(
     )
       return;
     seen.add(value.requestId);
-    lastActivatedAt = value.createdAt;
+    lastActivatedAt = Math.max(lastActivatedAt, value.createdAt);
     await listener(value);
     const key = `${SIDEBAR_REQUEST_PREFIX}${windowId}`;
     const current = (await browser.storage.session.get(key))[key] as SidebarRequest | undefined;
@@ -240,13 +268,25 @@ export async function openUrl(
   await browser.tabs.create({ url, active: options.active ?? true });
 }
 
-export async function getActivePage(): Promise<{ url: string; title: string } | null> {
-  // activeTab is granted by opening the toolbar popup; no permanent tabs access.
-  const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
-  if (!tab?.url) return null;
+/** Call directly from a user click when requesting access. */
+export async function getActivePage(
+  options: { requestAccess?: boolean } = {},
+): Promise<{ url: string; title: string } | null> {
+  if (options.requestAccess) {
+    try {
+      // Request before any await to preserve Firefox's user gesture. An existing
+      // grant is silent; tabs access also works after switching tabs in the sidebar.
+      await browser.permissions.request({ permissions: ['tabs'] });
+    } catch {
+      // A toolbar activeTab grant may still allow reading after a failed request.
+    }
+  }
   try {
+    const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.url) return null;
     return { url: safeWebUrl(tab.url), title: tab.title || new URL(tab.url).hostname };
   } catch {
+    // Unavailable metadata or protected pages leave the form ready for manual entry.
     return null;
   }
 }
@@ -254,12 +294,9 @@ export async function getActivePage(): Promise<{ url: string; title: string } | 
 export async function searchWeb(query: string, engine?: SearchEngineId): Promise<void> {
   const text = query.trim();
   if (!text) return;
-  if (engine !== undefined) {
-    searchWithEngine(text, engine);
-    return;
-  }
+  if (searchWithEngine(text, engine ?? DEFAULT_SEARCH_ENGINE)) return;
   // Firefox's API uses search({query}), Chromium uses query({text}).
-  const search = browser.search as unknown as {
+  const search = (browser.search ?? {}) as unknown as {
     query?: (options: { text: string; disposition: 'CURRENT_TAB' }) => Promise<void>;
     search?: (options: { query: string; disposition: 'CURRENT_TAB' }) => Promise<void>;
   };

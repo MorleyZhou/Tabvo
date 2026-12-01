@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { repository, type Snapshot } from '../data/repository';
+import { repository, type Snapshot } from '../data';
 
 type State = { snapshot: Snapshot | null; error: string | null };
 let state: State = { snapshot: null, error: null };

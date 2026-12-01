@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SidebarController, ViewRegistry } from '../src/host/controller';
-import { registry as productionRegistry } from '../src/host/registry';
+import { SidebarRegistryBridge, defaultSidebarId, sidebarEntries } from '../src/host/registry';
+import { ComponentRegistry } from '../src/widget-system/registry';
 import type { SidebarComponent, ViewContext, ViewParams } from '../src/host/types';
 
 type FakeContainer = HTMLElement & { visibleView: string | null };
@@ -13,7 +14,7 @@ function deferred<T = void>() {
   });
   return { promise, resolve, reject };
 }
-function fixture() {
+function fixture(getDefault?: () => string | undefined) {
   const events: string[] = [];
   const container = {
     visibleView: null,
@@ -33,7 +34,7 @@ function fixture() {
   const registry = new ViewRegistry();
   const onChange = vi.fn();
   const onError = vi.fn();
-  const controller = new SidebarController(registry, container, ctx, onChange, onError);
+  const controller = new SidebarController(registry, container, ctx, onChange, onError, getDefault);
   function component(id: string, overrides: Partial<SidebarComponent> = {}): SidebarComponent {
     return {
       id,
@@ -105,18 +106,103 @@ describe('generic sidebar view registry', () => {
     await expect(f.registry.load('wrong')).rejects.toThrow('View id mismatch');
   });
 
-  it('mounts and unmounts the production empty component through the unchanged host', async () => {
+  it('rejects a lazy result from an earlier registration, even when its loader is reused', async () => {
     const f = fixture();
-    f.register('favorites');
-    // The production registry integrates this empty component with a registration only.
-    f.registry.register('empty', () => productionRegistry.load('empty'));
-    await f.controller.openView('favorites');
-    await f.controller.openView('empty', { arbitraryFutureParameter: true });
-    expect(f.onChange.mock.calls.at(-1)?.[0]).toMatchObject({ id: 'empty', icon: 'square' });
-    await f.controller.goBack();
-    expect(f.container.visibleView).toBe('favorites');
-    expect(f.onError).not.toHaveBeenCalled();
-    await f.controller.dispose();
+    const pending = deferred<SidebarComponent>();
+    const load = vi.fn(() => pending.promise);
+    const staleDispose = f.registry.register('sample', load);
+    const stale = f.registry.load('sample');
+    const rejected = expect(stale).rejects.toThrow('unplugged');
+    f.registry.unregister('sample');
+    f.registry.register('sample', load);
+    staleDispose();
+    expect(f.registry.has('sample')).toBe(true);
+    expect(f.registry.ids()).toEqual(['sample']);
+    pending.resolve(f.component('sample'));
+    await rejected;
+  });
+});
+
+describe('component metadata to sidebar registration bridge', () => {
+  it('builds lazy sidebar registrations and defaults from metadata without business imports', async () => {
+    const catalog = new ComponentRegistry();
+    const f = fixture();
+    const secondary = vi.fn(async () => f.component('secondary'));
+    const primary = vi.fn(async () => f.component('primary'));
+    catalog.register({
+      id: 'module-secondary',
+      sidebar: {
+        id: 'secondary',
+        title: { 'zh-CN': '次级', en: 'Secondary' },
+        icon: 'square',
+        load: secondary,
+      },
+    });
+    catalog.register({ id: 'background-only' });
+    catalog.register({
+      id: 'module-primary',
+      sidebar: {
+        id: 'primary',
+        title: { 'zh-CN': '主视图', en: 'Primary' },
+        icon: 'square',
+        default: true,
+        chrome: 'minimal',
+        load: primary,
+      },
+    });
+    const bridge = new SidebarRegistryBridge(catalog);
+    expect(bridge.registry.ids()).toEqual(['secondary', 'primary']);
+    expect(defaultSidebarId(catalog)).toBe('primary');
+    expect(bridge.getDefault()).toBe('primary');
+    expect(sidebarEntries(catalog).map((entry) => [entry.id, entry.title.en])).toEqual([
+      ['secondary', 'Secondary'],
+      ['primary', 'Primary'],
+    ]);
+    expect(bridge.get('primary')).toMatchObject({ moduleId: 'module-primary', chrome: 'minimal' });
+    expect(secondary).not.toHaveBeenCalled();
+    expect(primary).not.toHaveBeenCalled();
+    await bridge.registry.load('primary');
+    expect(primary).toHaveBeenCalledOnce();
+    expect(secondary).not.toHaveBeenCalled();
+    bridge.clear();
+    expect(bridge.registry.ids()).toEqual([]);
+  });
+
+  it('updates only the sidebar whose module registration changed', () => {
+    const catalog = new ComponentRegistry();
+    const f = fixture();
+    const first = {
+      id: 'first-module',
+      sidebar: {
+        id: 'first',
+        title: { 'zh-CN': '一', en: 'First' },
+        icon: 'square',
+        load: async () => f.component('first'),
+      },
+    };
+    catalog.register(first);
+    const bridge = new SidebarRegistryBridge(catalog);
+    const version = bridge.registry.versionOf('first');
+    const stop = catalog.subscribe(() => bridge.sync());
+    const removeOther = catalog.register({
+      id: 'other-module',
+      sidebar: {
+        id: 'other',
+        title: { 'zh-CN': '二', en: 'Other' },
+        icon: 'square',
+        load: async () => f.component('other'),
+      },
+    });
+    expect(bridge.registry.versionOf('first')).toBe(version);
+    removeOther();
+    expect(bridge.registry.versionOf('first')).toBe(version);
+    catalog.unregister(first.id);
+    expect(bridge.registry.has('first')).toBe(false);
+    catalog.register(first);
+    expect(bridge.registry.versionOf('first')).toBeGreaterThan(version);
+    expect(bridge.getDefault()).toBe('first');
+    stop();
+    bridge.clear();
   });
 });
 
@@ -148,7 +234,7 @@ describe('sidebar lifecycle and navigation', () => {
     expect(f.container.visibleView).toBeNull();
   });
 
-  it('returns to the previous view with its params, then falls back to favorites', async () => {
+  it('returns to the previous view with its params, then falls back to the first registered view', async () => {
     const f = fixture();
     f.register('favorites');
     const notes = f.register('notes');
@@ -212,6 +298,153 @@ describe('sidebar lifecycle and navigation', () => {
     ]);
     expect(f.container.visibleView).toBe('notes');
     expect(f.onError).not.toHaveBeenCalled();
+    await f.controller.dispose();
+  });
+});
+
+describe('generic defaults and hot unplug cancellation', () => {
+  it('uses an injected default rather than a business-specific view ID', async () => {
+    const f = fixture(() => 'second');
+    f.register('first');
+    f.register('second');
+    await f.controller.reset();
+    expect(f.container.visibleView).toBe('second');
+    await f.controller.goBack();
+    expect(f.container.visibleView).toBe('second');
+    await f.controller.dispose();
+  });
+
+  it('handles an empty registry without attempting a nonexistent default', async () => {
+    const f = fixture();
+    await f.controller.reset();
+    await f.controller.goBack();
+    expect(f.container.visibleView).toBeNull();
+    expect(f.onChange).not.toHaveBeenCalled();
+    expect(f.onError).not.toHaveBeenCalled();
+    await f.controller.dispose();
+  });
+
+  it('clears the mounted view without waiting for an unresolved lazy load, then accepts new navigation', async () => {
+    const f = fixture();
+    const first = f.register('first');
+    const started = deferred();
+    const pending = deferred<SidebarComponent>();
+    const old = f.component('pending');
+    f.registry.register('pending', () => {
+      started.resolve();
+      return pending.promise;
+    });
+    f.register('current');
+    await f.controller.openView('first');
+    const stale = f.controller.openView('pending');
+    await started.promise;
+    await f.controller.clear();
+    expect(first.view.onDeactivate).toHaveBeenCalledOnce();
+    expect(first.view.unmount).toHaveBeenCalledOnce();
+    expect(f.controller.currentEntry).toBeNull();
+    await f.controller.openView('current');
+    expect(f.container.visibleView).toBe('current');
+    pending.resolve(old);
+    await stale;
+    expect(old.mount).not.toHaveBeenCalled();
+    expect(f.container.visibleView).toBe('current');
+    expect(f.onError).not.toHaveBeenCalled();
+    await f.controller.dispose();
+  });
+
+  it('does not mount a lazily loaded view after its registration was unplugged', async () => {
+    const f = fixture();
+    const first = f.register('first');
+    const pending = deferred<SidebarComponent>();
+    const started = deferred();
+    const removed = f.component('removed');
+    f.registry.register('removed', () => {
+      started.resolve();
+      return pending.promise;
+    });
+    await f.controller.openView('first');
+    const open = f.controller.openView('removed');
+    await started.promise;
+    f.registry.unregister('removed');
+    pending.resolve(removed);
+    await open;
+    expect(removed.mount).not.toHaveBeenCalled();
+    expect(first.view.unmount).not.toHaveBeenCalled();
+    expect(f.container.visibleView).toBe('first');
+    expect(f.onError).toHaveBeenCalledOnce();
+    const restored = f.register('removed');
+    await f.controller.openView('removed');
+    expect(restored.view.mount).toHaveBeenCalledOnce();
+    await f.controller.dispose();
+  });
+
+  it('rechecks registration after the previous asynchronous deactivation', async () => {
+    const f = fixture();
+    const started = deferred();
+    const deactivate = deferred();
+    f.register('first', {
+      onDeactivate: vi.fn(async () => {
+        started.resolve();
+        await deactivate.promise;
+      }),
+    });
+    const old = f.register('target');
+    await f.controller.openView('first');
+    const open = f.controller.openView('target');
+    await started.promise;
+    f.registry.unregister('target');
+    const restored = f.register('target');
+    deactivate.resolve();
+    await open;
+    expect(old.view.mount).not.toHaveBeenCalled();
+    expect(restored.view.mount).not.toHaveBeenCalled();
+    expect(f.container.visibleView).toBeNull();
+    await f.controller.openView('target');
+    expect(restored.view.mount).toHaveBeenCalledOnce();
+    await f.controller.dispose();
+  });
+
+  it('cleans an in-progress mount when clear invalidates it, without disposing the controller', async () => {
+    const f = fixture();
+    const started = deferred();
+    const mounted = deferred();
+    const old = f.register('old', {
+      mount: vi.fn(async () => {
+        started.resolve();
+        await mounted.promise;
+        f.container.visibleView = 'old';
+      }),
+    });
+    f.register('new');
+    const open = f.controller.openView('old');
+    await started.promise;
+    const clear = f.controller.clear();
+    mounted.resolve();
+    await Promise.all([open, clear]);
+    expect(old.view.onActivate).not.toHaveBeenCalled();
+    expect(old.view.unmount).toHaveBeenCalledOnce();
+    expect(f.container.visibleView).toBeNull();
+    await f.controller.openView('new');
+    expect(f.container.visibleView).toBe('new');
+    await f.controller.dispose();
+  });
+
+  it('drops unplugged return-stack entries and clears old navigation history', async () => {
+    const f = fixture();
+    f.register('first');
+    f.register('second');
+    f.register('third');
+    await f.controller.openView('first');
+    await f.controller.openView('second');
+    await f.controller.openView('third');
+    f.registry.unregister('second');
+    await f.controller.goBack();
+    expect(f.container.visibleView).toBe('first');
+    await f.controller.openView('third');
+    await f.controller.clear();
+    await f.controller.reset();
+    await f.controller.goBack();
+    expect(f.container.visibleView).toBe('first');
     await f.controller.dispose();
   });
 });

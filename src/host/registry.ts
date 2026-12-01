@@ -1,14 +1,63 @@
+import type { ComponentRegistry } from '../widget-system/registry';
+import type { ComponentModule } from '../widget-system/contract';
 import { ViewRegistry } from './controller';
-import { favoritesMeta } from '../modules/favorites/meta';
-import { notesMeta } from '../modules/notes/meta';
-export const registry = new ViewRegistry();
-export const sidebarEntries = [favoritesMeta, notesMeta];
-registry.register(
-  favoritesMeta.id,
-  async () => (await import('../modules/favorites/view')).default,
-);
-registry.register(notesMeta.id, async () => (await import('../modules/notes/view')).default);
-// Acceptance fixture: its registration is the only integration with the host.
-registry.register('empty', async () => (await import('../modules/empty')).default);
-// Reserved IDs, with no P1/P2 business code loaded or registered in P0.
-export const reservedViewIds = ['rss', 'reading', 'sessions', 'command', 'github'] as const;
+
+export type SidebarMetadata = NonNullable<ComponentModule['sidebar']> & {
+  readonly moduleId: string;
+  readonly generation: number;
+};
+
+export function sidebarEntries(catalog: ComponentRegistry): SidebarMetadata[] {
+  return catalog
+    .list()
+    .flatMap((module) =>
+      module.sidebar
+        ? [{ ...module.sidebar, moduleId: module.id, generation: catalog.versionOf(module.id) }]
+        : [],
+    );
+}
+
+export function defaultSidebarId(catalog: ComponentRegistry): string | undefined {
+  const entries = sidebarEntries(catalog);
+  return (entries.find((entry) => entry.default) ?? entries[0])?.id;
+}
+
+/** Mirrors only sidebar registrations; it neither imports nor eagerly loads widget business UI. */
+export class SidebarRegistryBridge {
+  readonly registry = new ViewRegistry();
+  private entries = new Map<string, SidebarMetadata>();
+
+  constructor(private catalog: ComponentRegistry) {
+    this.sync();
+  }
+
+  sync(): void {
+    const next = new Map(sidebarEntries(this.catalog).map((entry) => [entry.id, entry]));
+    for (const [id, previous] of this.entries) {
+      const current = next.get(id);
+      if (
+        !current ||
+        current.moduleId !== previous.moduleId ||
+        current.generation !== previous.generation
+      ) {
+        this.registry.unregister(id);
+        this.entries.delete(id);
+      }
+    }
+    for (const [id, entry] of next) {
+      if (this.entries.has(id)) continue;
+      this.registry.register(id, entry.load);
+      this.entries.set(id, entry);
+    }
+  }
+
+  get(id: string): SidebarMetadata | undefined {
+    return this.entries.get(id);
+  }
+  getDefault = (): string | undefined => defaultSidebarId(this.catalog);
+
+  clear(): void {
+    for (const id of this.entries.keys()) this.registry.unregister(id);
+    this.entries.clear();
+  }
+}

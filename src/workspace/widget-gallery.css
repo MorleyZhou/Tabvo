@@ -1,0 +1,298 @@
+@layer utilities {
+  .widget-gallery-drawer[data-slot] {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 1100;
+    display: grid;
+    grid-template-columns: 208px minmax(0, 1fr);
+    width: 100%;
+    max-width: none;
+    height: 392px;
+    max-height: calc(100dvh - 24px);
+    overflow: hidden;
+    gap: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    translate: none;
+    background: var(--card, #fffdf8);
+    color: var(--ink, #1f2430);
+    box-shadow:
+      0 -1px 0 var(--border, #e3daca),
+      0 -12px 36px #1f24300a;
+    outline: none;
+    --wg-selected: var(--gallery-selected);
+  }
+  .widget-gallery-drawer[data-slot]:is([data-open], [data-closed]) {
+    animation: none;
+  }
+  .wg-sidebar {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding: 24px 16px 18px;
+    overflow-y: auto;
+    background: var(--paper, #f7f2e9);
+  }
+  .wg-sidebar::after {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: 1px;
+    background: var(--border, #e3daca);
+    content: '';
+  }
+  .wg-category-heading {
+    margin: 0 12px 14px;
+    color: var(--muted-foreground, #6b6f7a);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 16px;
+  }
+  .wg-categories {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .wg-category {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+    width: 100%;
+    height: 44px;
+    padding: 12px;
+    border-radius: 8px;
+    color: var(--muted-foreground, #6b6f7a);
+    font-size: 13px;
+    line-height: 16px;
+    text-align: left;
+  }
+  .wg-category span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .wg-category:hover,
+  .wg-category[aria-selected='true'] {
+    background: var(--wg-selected);
+    color: var(--ink, #1f2430);
+  }
+  .wg-category[aria-selected='true'] {
+    font-weight: 700;
+  }
+  .wg-panel {
+    min-width: 0;
+    min-height: 0;
+    padding: 20px 24px;
+    overflow-y: auto;
+  }
+  .wg-cards {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 328px));
+    align-content: start;
+    gap: 16px;
+  }
+  .wg-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    height: 164px;
+    padding-bottom: 2px;
+  }
+  .wg-preview {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    min-width: 0;
+    height: 112px;
+    overflow: hidden;
+    border-radius: 12px;
+    background: var(--paper, #f7f2e9);
+    user-select: none;
+  }
+  .wg-preview[draggable='true'] {
+    cursor: grab;
+  }
+  .wg-preview[draggable='true']:active {
+    cursor: grabbing;
+  }
+  .wg-card-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    height: 44px;
+    padding: 0 4px;
+  }
+  .wg-card-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+  .wg-card-copy > strong {
+    overflow: hidden;
+    font-size: 13px;
+    line-height: 18px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .wg-size-trigger[data-slot] {
+    color: var(--muted-foreground, #6b6f7a);
+    font-size: 10px;
+    font-weight: 400;
+    line-height: 15px;
+  }
+  .wg-size-trigger[data-slot] {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    align-self: flex-start;
+    padding: 0;
+  }
+  .wg-size-trigger[data-slot]:hover {
+    color: var(--ink, #1f2430);
+  }
+  .wg-add {
+    display: grid;
+    place-items: center;
+    flex: 0 0 36px;
+    width: 36px;
+    height: 36px;
+    padding: 10px;
+    border-radius: 50%;
+    color: var(--muted-foreground, #6b6f7a);
+  }
+  .wg-add:not(:disabled):hover {
+    background: var(--paper, #f7f2e9);
+    color: var(--ink, #1f2430);
+  }
+  .wg-preview-content {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+  .wg-preview-fallback {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: 100%;
+    height: 100%;
+    color: var(--muted-foreground, #6b6f7a);
+    font-size: 12px;
+    line-height: 20px;
+  }
+  .wg-preview-state {
+    padding: 16px;
+    color: var(--muted-foreground, #6b6f7a);
+    font-size: 12px;
+    line-height: 20px;
+    text-align: center;
+  }
+  .wg-empty {
+    margin: 32px 0;
+    color: var(--muted-foreground, #6b6f7a);
+    font-size: 12px;
+    line-height: 20px;
+    text-align: center;
+  }
+  .wg-size-menu[data-slot] {
+    z-index: 1200;
+    min-width: 168px;
+    width: auto;
+    padding: 6px;
+    border: 1px solid var(--border, #e3daca);
+    border-radius: 8px;
+    background: var(--card, #fffdf8);
+    color: var(--ink, #1f2430);
+    box-shadow: 0 6px 24px #1f243014;
+  }
+  .wg-size-item[data-slot] {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 32px;
+    padding: 6px;
+    border-radius: 5px;
+    outline: none;
+    font-size: 12px;
+    line-height: 20px;
+    cursor: pointer;
+  }
+  .wg-size-item[data-slot][data-highlighted] {
+    background: var(--paper, #f7f2e9);
+  }
+  .wg-size-item[data-slot] > [data-slot='dropdown-menu-radio-item-indicator'] {
+    position: static;
+    display: inline-flex;
+    flex: 0 0 12px;
+    width: 12px;
+    height: 12px;
+  }
+  .wg-size-item[data-slot] > [data-slot='dropdown-menu-radio-item-indicator'] svg {
+    width: 12px;
+    height: 12px;
+  }
+  .wg-size-item small {
+    margin-left: auto;
+    color: var(--muted-foreground, #6b6f7a);
+    font-size: 10px;
+  }
+  .widget-gallery-drawer button:focus-visible {
+    outline-color: var(--ink, #1f2430);
+    outline-offset: -2px;
+  }
+  @media (max-width: 1100px) {
+    .wg-cards {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 640px) {
+    .widget-gallery-drawer[data-slot] {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, 1fr);
+      height: min(560px, 80dvh);
+    }
+    .wg-sidebar {
+      flex-direction: row;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 16px;
+      overflow: hidden;
+    }
+    .wg-sidebar::after {
+      inset: auto 0 0;
+      width: auto;
+      height: 1px;
+    }
+    .wg-category-heading {
+      display: none;
+    }
+    .wg-categories {
+      flex: 1;
+      flex-direction: row;
+      min-width: 0;
+      overflow-x: auto;
+    }
+    .wg-category {
+      width: auto;
+      padding: 8px;
+    }
+    .wg-panel {
+      padding: 16px;
+    }
+  }
+  @media (max-width: 440px) {
+    .wg-cards {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+}

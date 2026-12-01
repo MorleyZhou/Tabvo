@@ -12,7 +12,9 @@
 | 打开侧边栏 | `sidePanel.open({windowId})`        | `sidebarAction.open()`               | [Chrome API](https://developer.chrome.com/docs/extensions/reference/api/sidePanel)、[MDN open](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/sidebarAction/open)                                                                                                                             |
 | 扩展 ID    | 不包含 Gecko 设置                   | `browser_specific_settings.gecko.id` | [MDN browser_specific_settings](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/browser_specific_settings)                                                                                                                                                                           |
 
-**需要修正需求中的一处平台假设：**Firefox 121 并不等于支持扩展 `background.service_worker`。MDN 当前仍标注 Firefox 不支持这一字段；121 的变化是即使同时存在 `service_worker`，事件页面仍能正常启动。Tabvo 分构建输出，不同时放两种后台声明。[MDN background](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/background)
+Firefox 构建继续使用 `background.scripts` 事件页面。MDN 当前标注 Firefox 不支持扩展 `background.service_worker`；提高最低 Firefox 版本不会改变这一后台模型。Tabvo 分构建输出，不同时放两种后台声明。[MDN background](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/background)
+
+Firefox manifest 最低版本为 128，与 Tailwind CSS 4 的浏览器支持范围一致；该样式层使用 `@property`、`color-mix()` 等现代 CSS 能力。Chromium 的样式基线要求低于本项目所需的 Chrome 116，不需要继续提高 Chromium manifest 的最低版本。[Tailwind 浏览器要求](https://tailwindcss.com/docs/upgrade-guide#browser-requirements)
 
 Chrome Side Panel API 本身始于 114，但页面内“打开侧栏”入口所需的 `open()` 始于 116。因此 P0 的 Chromium manifest 设置最低版本 116。`close()` 始于 141，`onOpened` 始于 141，`onClosed` 始于 142。P0 只检测并使用可用的 `onClosed`；不使用不存在的 `toggle()` / `isOpen()`，也不以 `getOptions()` 推断是否已打开。[Chrome Side Panel API](https://developer.chrome.com/docs/extensions/reference/api/sidePanel)
 
@@ -22,21 +24,18 @@ Edge 官方支持 `chrome.sidePanel`。版本及具体系统上的侧边栏 UI �
 
 WXT 用同一入口生成各浏览器 manifest，并支持 `manifest({browser})`、MV3 配置以及 `build:manifestGenerated` hook。本项目锁定 MV3，检查构建产物以确认后台与侧边栏字段分离。[WXT Entrypoints](https://wxt.dev/guide/essentials/entrypoints)、[WXT Manifest](https://wxt.dev/guide/essentials/config/manifest)、[WXT Hooks](https://wxt.dev/guide/essentials/config/hooks)
 
-## 用户手势、权限与会话
+## 用户手势与权限
 
-- `sidePanel.open`、Firefox `sidebarAction.open`、`permissions.request` 必须由用户动作触发。Firefox 明确说明：在处理器里等待 Promise 后，会丢失用户动作资格。因此 UI 挂载时预读窗口 ID；点击时先同步调用打开 API，再异步写入路由请求。会话按钮也先调用权限申请，授权后重新 `contains()` 检查再读窗口标签；不缓存授权状态。[Chrome permissions](https://developer.chrome.com/docs/extensions/reference/api/permissions)、[MDN User actions](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/User_actions)
-- 创建、导航标签不要求 `tabs` 权限；读取非当前授权页的 URL、标题等敏感字段需要 `tabs` 或对应主机授权。快速添加仅依赖点击扩展按钮获得的 `activeTab`；保存当前窗口才申请可选 `tabs`。[Chrome tabs](https://developer.chrome.com/docs/extensions/reference/api/tabs)、[Chrome activeTab](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab)
-- `tabGroups` 是可选权限，用于会话的组标题、颜色。浏览器支持原生组 API 时，保存窗口时与 `tabs` 一起申请；恢复带组元数据的会话时只申请 `tabGroups`，拒绝则报告名称/颜色降级，不阻止页面恢复。MDN 兼容数据标注 Firefox 从 139 支持 `tabGroups`；较旧 Firefox 无原生组 API，恢复保留顺序并显示降级说明。创建浏览器组用 `tabs.group`，组元数据用 `tabGroups`。持久化只存 Tabvo 自己生成的组 UUID。[Chrome tabGroups](https://developer.chrome.com/docs/extensions/reference/api/tabGroups)、[MDN tabGroups](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/tabGroups)、[MDN 兼容数据](https://github.com/mdn/browser-compat-data/blob/main/webextensions/api/tabGroups.json)
-- 可选权限未授予时，Chromium 的 `tabGroups` 命名空间可能尚不存在（已在独立 Chromium 159.0.8154.6 配置文件实测）。因此不能用“命名空间不存在”判断浏览器不支持：Chromium 基线已支持；Firefox 在 UI 挂载时通过 `runtime.getBrowserInfo()` 预读版本能力，139+ 的保存按钮才申请该可选权限。授权状态本身仍在实际使用前重新检查。[MDN getBrowserInfo](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/runtime/getBrowserInfo)
-- 保护页、文件页、可执行 URL 不保证能跨浏览器恢复。P0 只保存 HTTP(S)、安全的 `about:blank` 与规范化的 `about:newtab`；遇到其他页整次拒绝并提示，不静默漏掉标签。Tabvo 自己的新标签页映射为 `about:newtab`。这是产品边界，不是声称所有浏览器都禁止所有内部 URL。
-- 会话预览不调用 `tabs.create`。确认恢复后每批最多 10 个、全部 `active:false`，会话记录保留；打开失败会明确报告已打开数量。当前 Space 的快照指当前 Space 的**收藏网址**，不意味着 Space 隔离或拥有浏览器活动标签。
-- 首页搜索显式使用用户选择的 DuckDuckGo、Google 或 Bing，由本地白名单构造搜索导航 URL 后通过 `location.assign` 在当前工作台标签导航；不会抓取搜索结果，也不改变浏览器全局默认引擎。完整 HTTP(S) 地址在本页直接导航；含账号/密码或无效的此类地址明确拒绝，不降级成搜索查询。其他 scheme 只作为编码查询文本进入 HTTPS 搜索引擎，不直接执行。导航使用 `Location.assign`，查询值通过 `URLSearchParams.set` 放入参数；`URL.username` 等字段用于检查URL内嵌凭据。此拒绝策略属于Tabvo产品约束，不声称浏览器默认拒绝这些URL。[MDN Location.assign](https://developer.mozilla.org/en-US/docs/Web/API/Location/assign)、[MDN URLSearchParams.set](https://developer.mozilla.org/en-US/docs/Web/API/URLSearchParams/set)、[MDN URL.username](https://developer.mozilla.org/en-US/docs/Web/API/URL/username) 只有未传显式引擎的旧兼容入口才使用 Chromium `search.query({text})` 或 Firefox `search.search({query})`。不抢占地址栏或 Ctrl/Cmd+T。[Chrome search](https://developer.chrome.com/docs/extensions/reference/api/search)、[MDN search.search](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/search/search)
+- `sidePanel.open`、Firefox `sidebarAction.open`、`permissions.request` 必须由用户动作触发。Firefox 明确说明：在处理器里等待 Promise 后，会丢失用户动作资格。因此 UI 挂载时预读窗口 ID；点击时先同步调用打开 API，再异步写入路由请求。收藏星标在点击的同步调用栈发起权限申请，不缓存授权状态。[Chrome permissions](https://developer.chrome.com/docs/extensions/reference/api/permissions)、[MDN User actions](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/User_actions)
+- 创建、导航标签不要求 `tabs` 权限；读取非当前授权页的 URL、标题等敏感字段需要 `tabs` 或对应主机授权。工具栏点击只切换侧栏；侧栏星标调用 `getActivePage({requestAccess:true})`，先按需申请已声明的可选 `tabs`，再读取当前标签的标题和 URL 填入收藏表单。已授权时不会重复提示；拒绝后仍尝试已有的 `activeTab` 临时授权，无法读取时可手动填写。每次点击重新读取，不缓存活动标签信息。[Chrome tabs](https://developer.chrome.com/docs/extensions/reference/api/tabs)、[Chrome activeTab](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab)、[Chrome permissions.request](https://developer.chrome.com/docs/extensions/reference/api/permissions#method-request)、[MDN permissions.request](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/permissions/request)
+- Chromium 使用 `sidePanel.setPanelBehavior({openPanelOnActionClick:true})` 的原生工具栏开关；Firefox 在 `action.onClicked` 用户动作处理器中同步调用 `sidebarAction.toggle()`。扩展 action 不设置 popup，点击本身不写入收藏或便笺。[Chrome PanelBehavior](https://developer.chrome.com/docs/extensions/reference/api/sidePanel#type-PanelBehavior)、[Firefox toggle](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/sidebarAction/toggle)
+- 首页搜索未设置偏好时跟随浏览器默认引擎；显式选择 DuckDuckGo、Google 或 Bing 时由本地白名单构造搜索导航 URL 后通过 `location.assign` 在当前工作台标签导航；不会抓取搜索结果，也不改变浏览器全局默认引擎。完整 HTTP(S) 地址在本页直接导航；含账号/密码或无效的此类地址明确拒绝，不降级成搜索查询。其他 scheme 只作为编码查询文本进入 HTTPS 搜索引擎，不直接执行。导航使用 `Location.assign`，查询值通过 `URLSearchParams.set` 放入参数；`URL.username` 等字段用于检查URL内嵌凭据。此拒绝策略属于Tabvo产品约束，不声称浏览器默认拒绝这些URL。[MDN Location.assign](https://developer.mozilla.org/en-US/docs/Web/API/Location/assign)、[MDN URLSearchParams.set](https://developer.mozilla.org/en-US/docs/Web/API/URLSearchParams/set)、[MDN URL.username](https://developer.mozilla.org/en-US/docs/Web/API/URL/username) 选择“浏览器默认”或未传显式引擎时，普通查询使用 Chromium `search.query({text,disposition:"CURRENT_TAB"})` 或 Firefox `search.search({query,disposition:"CURRENT_TAB"})`，由浏览器在搜索时解析当前默认服务；完整 HTTP(S) 地址仍在本页直接导航。不抢占地址栏或 Ctrl/Cmd+T。[Chrome search](https://developer.chrome.com/docs/extensions/reference/api/search)、[MDN search.search](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/search/search)
 
-必需权限只有 `storage`、`activeTab`、`search`，以及 Chromium 专用 `sidePanel`。`favicon` 未使用，因此不声明；P0 没有定时任务，因此也不声明 `alarms`；没有注入脚本，不声明 `scripting`；没有主机访问授权、实时标签列表、历史与书签来源。P1 有实际调用点时再声明其可选权限与端点范围。
+必需权限为 `storage`、`activeTab`、`search`，以及 Chromium 专用 `sidePanel`、`favicon`。收藏网站图标通过 `runtime.getURL('/_favicon/')` 加上 `pageUrl`、`size` 参数读取，不直接请求网站或第三方图标服务；Firefox 和加载失败使用包内 PNG 占位图。[Chrome favicon](https://developer.chrome.com/docs/extensions/how-to/ui/favicons)。P0 没有定时任务，因此不声明 `alarms`；没有注入脚本，不声明 `scripting`；没有主机访问授权、实时标签列表、历史与书签来源。P1 有实际调用点时再声明其可选权限与端点范围。
 
 ## 工作台与侧栏的职责
 
-用户最新纠正与本地 `Tabvo.fig` 的 03/05A 注释一致：正文在工作台阅读和编辑；侧栏只显示收藏网页、组件入口或组件条目列表。便笺侧栏只有标题与更新时间，不含正文预览或编辑器。工作台卡片与侧栏条目都指向工作台指定便笺；侧栏路由不能被解释为正文路由。此为产品交互约定，不是浏览器 API 限制，证据及几何规格见 [DESIGN.md](DESIGN.md)。工作台固定路由、同窗口复用、临时登记验证和对应官方 API 依据见 [工作台路由与复用](WORKSPACE-API-SOURCES.md)。
+用户最新纠正与本地 `Tabvo.fig` 的 03/05A 注释一致：正文在工作台阅读和编辑；侧栏只显示收藏网页、组件入口或组件条目列表。便笺侧栏只有标题与更新时间，不含正文预览或编辑器。工作台便笺卡片统一进入空白草稿首页，并自动切到便笺侧栏；已有便笺从侧栏条目选择。返回工作台网格时侧栏恢复收藏，侧栏自己的返回不反向改变工作台。侧栏路由不能被解释为正文路由。此为产品交互约定，不是浏览器 API 限制，证据及几何规格见 [DESIGN.md](DESIGN.md)。工作台固定路由、同窗口复用、临时登记验证和对应官方 API 依据见 [工作台路由与复用](WORKSPACE-API-SOURCES.md)。
 
 ## 本地加密与后台生命周期
 
@@ -44,11 +43,11 @@ WXT 用同一入口生成各浏览器 manifest，并支持 `manifest({browser})`
 
 IndexedDB 事务没有待处理请求时可自动提交，所以加密不能放在一个已打开但空闲的写事务里等待。Tabvo 先加密，再在单个写事务内对 revision 做 CAS 校验并原子提交记录。[MDN IndexedDB terminology](https://developer.mozilla.org/en-US/docs/Web/API/IndexedDB_API/Basic_Terminology)
 
-Chrome 后台可能在约 30 秒空闲、单次事件处理超 5 分钟等条件下终止。P0 后台同步注册事件监听器，不缓存长期业务副本，也不用后台计时器承载持久任务或轮询保活。工作台 broker 内的 400ms 握手超时和短暂启动等待只是当前事件内的有界请求期限，不是周期任务、`alarms` 调度或后台持续存活保证。UI 直接读加密库；便笺编辑事件立即发送有界的保存消息，由后台事件串行提交，以免关闭工作台标签页时页面内的延时保存被取消。跨页面侧边栏请求在 `storage.session` 中保留少量路由标识，带窗口 ID 与 15 秒逻辑有效期；工作台另登记自身页面 ID、窗口与随机 token，检索有效期为 30 分钟。两类都是本机临时路由元数据，按事件与检索清理，不是业务数据副本或实时标签列表。[Chrome service worker lifecycle](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle)
+Chrome 后台可能在约 30 秒空闲、单次事件处理超 5 分钟等条件下终止。P0 后台同步注册事件监听器，不缓存长期业务副本，也不用后台计时器承载持久任务或轮询保活。工作台 broker 内的 400ms 握手超时和短暂启动等待只是当前事件内的有界请求期限，不是周期任务、`alarms` 调度或后台持续存活保证。UI 直接读加密库；新便笺首页只在显式保存时创建记录，打开、输入和失焦不写库；已有便笺编辑事件立即发送有界的保存消息，由后台事件串行提交，以免关闭工作台标签页时页面内的延时保存被取消。跨页面侧边栏请求在 `storage.session` 中保留少量路由标识，带窗口 ID 与 15 秒逻辑有效期；工作台另登记自身页面 ID、窗口与随机 token，检索有效期为 30 分钟。两类都是本机临时路由元数据，按事件与检索清理，不是业务数据副本或实时标签列表。[Chrome service worker lifecycle](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle)
 
 便笺保存的后台消息监听器采用显式 `return true` 与提交后的 `sendResponse`，不用较新 Chrome 才逐步支持的 Promise 返回形式。请求带独立 ID，错误不会被当成成功；发送页面关闭不取消已经接受的数据库写入。后台只序列化正在处理的消息，不把明文写入 `chrome.storage`。浏览器崩溃、强制终止整个进程或设备断电仍不能保证未提交输入持久化；UI 只有收到提交确认才显示“已加密保存”。[Chrome Message passing](https://developer.chrome.com/docs/extensions/develop/concepts/messaging)
 
-便笺历史与会话的各项大小、数量上限，都是用户给定的 Tabvo 产品约束；不宣称为 IndexedDB、Chrome 或 Firefox 的平台配额。P0 不实现云端信封、密码派生、同步、备份，因此不会提前启用其网络权限。
+便笺及其历史的各项大小、数量上限，都是用户给定的 Tabvo 产品约束；不宣称为 IndexedDB、Chrome 或 Firefox 的平台配额。P0 不实现云端信封、密码派生、同步、备份，因此不会提前启用其网络权限。
 
 ## 商店声明与未核实项
 

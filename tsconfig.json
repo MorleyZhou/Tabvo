@@ -2,6 +2,7 @@
   "extends": "./.wxt/tsconfig.json",
   "compilerOptions": {
     "strict": true,
+    "paths": { "@app/*": ["./src/*"] },
     "jsx": "react-jsx",
     "noUncheckedIndexedAccess": true,
     "types": ["vite/client", "node"],

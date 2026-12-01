@@ -4,7 +4,14 @@ import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 
 const report = [];
-for (const target of ['chrome', 'edge', 'firefox']) {
+const supportedTargets = ['chrome', 'edge', 'firefox'];
+const requestedTargets = process.argv.slice(2);
+const targets = requestedTargets.length ? [...new Set(requestedTargets)] : supportedTargets;
+assert.ok(
+  targets.every((target) => supportedTargets.includes(target)),
+  'Unknown browser target',
+);
+for (const target of targets) {
   const root = resolve(`.output/${target}-mv3`);
   const manifest = JSON.parse(await readFile(resolve(root, 'manifest.json'), 'utf8'));
   const firefox = target === 'firefox';
@@ -15,13 +22,15 @@ for (const target of ['chrome', 'edge', 'firefox']) {
     new Set(
       firefox
         ? ['storage', 'activeTab', 'search']
-        : ['storage', 'activeTab', 'search', 'sidePanel'],
+        : ['storage', 'activeTab', 'search', 'sidePanel', 'favicon'],
     ),
   );
   assert.deepEqual(manifest.host_permissions, []);
-  assert.deepEqual(new Set(manifest.optional_permissions), new Set(['tabs', 'tabGroups']));
+  assert.deepEqual(new Set(manifest.optional_permissions), new Set(['tabs']));
   assert.equal(manifest.chrome_url_overrides.newtab, 'newtab.html');
-  assert.equal(manifest.action.default_popup, 'popup.html');
+  assert.equal(manifest.action.default_popup, undefined);
+  assert.equal(manifest.action.default_title, 'Tabvo · Sidebar');
+  assert.equal(await stat(resolve(root, 'popup.html')).catch(() => undefined), undefined);
   assert.ok(Object.keys(manifest.commands).length <= 4);
   assert.match(manifest.content_security_policy.extension_pages, /script-src 'self'/);
   assert.doesNotMatch(manifest.content_security_policy.extension_pages, /unsafe-eval|https?:/);
@@ -43,9 +52,10 @@ for (const target of ['chrome', 'edge', 'firefox']) {
   for (const path of [
     'newtab.html',
     'sidepanel.html',
-    'popup.html',
     'options.html',
     'background.js',
+    'icons/site-placeholder.png',
+    'icons/site-placeholder-dark.png',
     ...Object.values(manifest.icons),
   ]) {
     assert.ok((await stat(resolve(root, path))).size > 0, `${target}: missing ${path}`);

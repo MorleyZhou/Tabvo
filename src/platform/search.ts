@@ -20,10 +20,11 @@ export const SEARCH_ENGINES = Object.freeze([
   } as const),
 ] as const);
 
-export type SearchEngineId = (typeof SEARCH_ENGINES)[number]['id'];
+export const DEFAULT_SEARCH_ENGINE = 'default' as const;
+export type SearchEngineId = typeof DEFAULT_SEARCH_ENGINE | (typeof SEARCH_ENGINES)[number]['id'];
 
 export function isSearchEngineId(value: unknown): value is SearchEngineId {
-  return SEARCH_ENGINES.some((engine) => engine.id === value);
+  return value === DEFAULT_SEARCH_ENGINE || SEARCH_ENGINES.some((engine) => engine.id === value);
 }
 
 /**
@@ -33,6 +34,8 @@ export function isSearchEngineId(value: unknown): value is SearchEngineId {
 export function buildSearchUrl(query: string, engineId: SearchEngineId): string | null {
   const text = query.trim();
   if (!text) return null;
+  // The browser resolves its current default provider at search time.
+  if (engineId === DEFAULT_SEARCH_ENGINE) return null;
   const engine = SEARCH_ENGINES.find((item) => item.id === engineId);
   if (!engine) throw new Error('不支持这个搜索引擎。');
   const url = new URL(engine.url);
@@ -62,16 +65,18 @@ export function getSearchDestination(input: string, engineId: SearchEngineId): s
 }
 
 /**
- * Navigate this workbench page. This also works in the local UI preview without
+ * Navigate this workbench page, returning false when the browser must resolve
+ * its default provider (or the input is empty). Explicit-provider navigation also works without
  * an extension API adapter. It does not fetch, read tabs or change the browser's
  * global search preference, and needs no tabs/host permissions.
  * https://developer.mozilla.org/en-US/docs/Web/API/Location/assign
  * https://developer.chrome.com/docs/extensions/reference/api/tabs#permissions
  */
-export function searchWithEngine(query: string, engineId: SearchEngineId): void {
+export function searchWithEngine(query: string, engineId: SearchEngineId): boolean {
   const url = getSearchDestination(query, engineId);
-  if (!url) return;
+  if (!url) return false;
   if (!globalThis.location?.assign)
     throw new Error('Search navigation requires an open workbench page.');
   globalThis.location.assign(url);
+  return true;
 }

@@ -1,22 +1,34 @@
 # 工作台路由与复用：官方依据
 
-核对日期：2026-12-01。此页记录用户明确调整后的 P0 布局：侧栏承载收藏、组件及条目列表；点击便笺条目在新标签页工作台显示阅读态，正文编辑和设置也由工作台承载。侧栏不再挂载便笺正文编辑器。通用组件宿主接口保持原约定。
+核对日期：2026-12-01。侧栏承载收藏与组件条目列表；工作台提供通用网格、组件设置与业务正文宿主。独立业务模块位于 `src/widgets/`，在 `src/widget-system/contract.ts` 声明 `ComponentModule`，通过注册表提供可选的网格、侧栏列表、列表投影与正文能力；普通 UI 与对话框位于 `src/components/`。工作台和侧栏壳根据注册信息加载模块，不包含具体便笺页面分支。
 
-## 固定路由
+## 工作台路由
 
-| 路由类型   | Hash              | 作用                                 |
-| ---------- | ----------------- | ------------------------------------ |
-| `home`     | `#/`              | 组件工作台                           |
-| `note`     | `#notes/<noteId>` | 工作台便笺阅读页，由页面提供编辑入口 |
-| `new-note` | `#notes/new`      | 新建便笺                             |
-| `settings` | `#settings`       | 工作台设置                           |
+| 路由类型        | Hash                                   | 作用                     |
+| --------------- | -------------------------------------- | ------------------------ |
+| `home`          | `#/`                                   | 组件工作台               |
+| `component`     | `#components/<componentType>/<itemId>` | 加载指定模块的业务正文页 |
+| `new-component` | `#components/<componentType>/new`      | 加载指定模块的新建正文页 |
+| `settings`      | `#settings`                            | 工作台设置               |
 
-Hash 由本地纯函数生成和解析。便笺 ID 仅允许 1–100 个英文字母、数字、下划线或连字符；`new` 为保留字。不接受 URL、脚本、转义路径或任意跳转地址。异常 hash 回到工作台首页。路由不包含便笺正文或访问凭据。
+Hash 由 [workspace.ts](../src/platform/workspace.ts) 的本地纯函数生成和解析。`componentType` 以小写英文字母开头，只允许小写字母、数字、点和连字符，最多 64 字符；`itemId` 只允许 1–100 个英文字母、数字、下划线或连字符，`new` 为保留字。不接受 URL、脚本、转义路径或任意跳转地址。异常 hash 回到工作台首页；格式有效但未注册正文能力的模块显示不可用状态。路由不包含业务正文或访问凭据，也不兼容旧便笺专用路由。
+
+便笺模块自身的 [navigation.ts](../src/widgets/notes/navigation.ts) 将 `openWorkspaceNote(noteId)` 转成 `{ kind: 'component', componentType: 'notes', itemId: noteId }`，无 ID 时使用 `new-component`。例如 `#components/notes/<noteId>` 打开阅读页，由便笺模块提供编辑与历史能力。通用 [正文宿主](../src/workspace/ComponentDocumentHost.tsx) 通过注册表懒加载该模块的 `document`，卸载后不再挂载正文实现。侧栏继续只显示列表和入口。
+
+`new-component` 对便笺代表空白草稿首页。卡片标题、空白、条目和文本“新建”都进入这个首页，不从卡片直接打开已有详情。打开页面、输入或失焦均不调用创建接口；用户首次显式保存后才产生便笺记录并进入正文路由。已有便笺由侧栏列表选择，侧栏也提供便笺工作台入口。
+
+联动方向由工作台发起：进入便笺工作台时自动打开对应便笺列表，返回网格时侧栏恢复收藏。侧栏自己的返回只改变侧栏视图，不反向改变工作台路由。两端仍通过小型路由标识联动，不传整份数据或正文。
+
+## 网格实例与侧栏来源
+
+工作台持久化 `WorkbenchState { revision, instances, layout }`。每个实例有独立的类型、预设、配置版本、配置和实例版本；通用网格、组件库、设置和预览均从注册表读取定义，不按日期时间、搜索或便笺类型写分支。组件允许的预设与实例数量由自身定义决定。当前使用实例模型，不提供旧数据迁移。
+
+组件的 `ctx.openSidebar()` 通过 [请求生成器](../src/widget-system/sidebar.ts) 同步核验当前来源实例与注册定义，只发送 `viewId` 和 `params.widget: { version: 1, sourceInstanceId, selectedItemId? }`。列表范围由侧栏读取最新实例配置后生成，参数不含正文、配置或条目快照。`sidebar.mode: 'none'` 的日期时间和搜索拒绝这一调用；来源不存在、模块失效或配置无法解析时同样拒绝。便笺列表投影仅返回条目 ID、标题和更新时间，阅读正文另走工作台路由。
 
 ## 浏览器 API 与权限
 
 - Chrome `runtime.getContexts()` 自 116 起可返回本扩展的活动上下文，可限定 `contextTypes: ['TAB']` 和 `windowIds`。Tabvo 只接受自身精确 `newtab.html` 文档及顶层 frame，避免把侧栏、弹窗或其他扩展页面当作工作台。它不是读取所有浏览记录或活动标签 URL 的替代入口。[Chrome runtime.getContexts](https://developer.chrome.com/docs/extensions/reference/api/runtime#method-getContexts)
-- Firefox 不能一概视为没有 `getContexts()`：MDN 兼容数据标注从 Firefox 127 开始支持。本项目按运行时能力检测，Firefox 121–126 等缺少该方法时走本扩展页面握手；不使用较晚才加入的 `documentId` 能力。[MDN getContexts](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/runtime/getContexts)、[MDN 官方兼容数据](https://github.com/mdn/browser-compat-data/blob/main/webextensions/api/runtime.json)
+- Firefox `getContexts()` 自 127 开始支持，因此本项目最低 Firefox 128 已包含该能力。实现仍按运行时能力检测，接口不可用时走本扩展页面握手；不使用较晚才加入的 `documentId` 能力。Firefox 128 的项目基线来自 Tailwind CSS 4 的浏览器要求。[MDN getContexts](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/runtime/getContexts)、[MDN 官方兼容数据](https://github.com/mdn/browser-compat-data/blob/main/webextensions/api/runtime.json)、[Tailwind 浏览器要求](https://tailwindcss.com/docs/upgrade-guide#browser-requirements)
 - 创建、更新和激活标签大多数操作不需要 `tabs` 权限；`tabs` 权限涉及的是 URL、标题、待定 URL 与 favicon 等敏感字段。工作台复用只读取自身页面的 ID、窗口 ID 与 `active`，不依赖 `tabs.query({url: ...})`，不申请 `tabs` 或主机权限。[Chrome Tabs permissions](https://developer.chrome.com/docs/extensions/reference/api/tabs#permissions)
 - 新标签页通过 `tabs.getCurrent()` 获取它自己所属的 tab/window。该 API 在后台或弹窗中会返回 `undefined`，因此注册逻辑只在 `newtab.html` 挂载；后台不冒用 `getCurrent()` 推断发起页面。[MDN tabs.getCurrent](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/tabs/getCurrent)
 - 缺少原生上下文查询时，后台用 `runtime.sendMessage` 向本扩展页面广播带 `targetTabId` 和随机 nonce 的探测。只有目标工作台页重新检查 `tabs.getCurrent()`、窗口和自身文档路径后才响应；非目标监听器不响应。异步监听器使用字面量 `return true` 与 `sendResponse`。不依赖 `tabs.sendMessage` 向扩展页面发送消息的跨浏览器差异。[Chrome Message passing](https://developer.chrome.com/docs/extensions/develop/concepts/messaging)、[MDN runtime.sendMessage](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/runtime/sendMessage)
@@ -31,4 +43,4 @@ Hash 由本地纯函数生成和解析。便笺 ID 仅允许 1–100 个英文�
 
 ## 验证边界
 
-单元测试覆盖固定路由、安全 ID、当前窗口复用、活动/最近页面优先、无 `getContexts` 回退、错误 nonce/路径拒绝、旧 tab ID 复用、过期登记、并发创建、后台重建、关闭/移动清理与页面握手。浏览器集成脚本负责验证最终包；Firefox、Edge 未在当前环境中完成实机运行时，不宣称已经实机验证。浏览器进程崩溃发生在 `tabs.create()` 与页面登记之间时，不存在跨浏览器可用的原子事务；本实现通过原生上下文与活页重新登记恢复查找，不承诺进程崩溃时的绝对去重。
+单元测试覆盖通用正文路由、安全 ID、当前窗口复用、活动/最近页面优先、无 `getContexts` 回退、错误 nonce/路径拒绝、旧 tab ID 复用、过期登记、并发创建、后台重建、关闭/移动清理与页面握手。真实目录与数据层的集成测试另覆盖 ID-only 侧栏请求、来源配置更新后重新解析、来源移除或模块注销后的拒绝，以及工作台版本冲突；这些测试使用 `fake-indexeddb`，不等同于真实浏览器 UI 验收。浏览器集成脚本负责验证最终包；Firefox、Edge 未在当前环境中完成实机运行时，不宣称已经实机验证。浏览器进程崩溃发生在 `tabs.create()` 与页面登记之间时，不存在跨浏览器可用的原子事务；本实现通过原生上下文与活页重新登记恢复查找，不承诺进程崩溃时的绝对去重。

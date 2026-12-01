@@ -1,0 +1,126 @@
+@import 'tailwindcss';
+@import 'tw-animate-css';
+
+@source '../';
+@source '../../entrypoints';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --text-xs: 0.6875rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.875rem;
+  --text-lg: 1rem;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+@layer base {
+  :root {
+    color-scheme: light;
+    --radius: 0.625rem;
+    --background: #f7f2e9;
+    --foreground: #1f2430;
+    --card: #fffdf8;
+    --card-foreground: #1f2430;
+    --popover: #fffdf8;
+    --popover-foreground: #1f2430;
+    --primary: #ff6a4d;
+    --primary-foreground: #ffffff;
+    --primary-hover: #ed593e;
+    --secondary: #eee6d9;
+    --secondary-foreground: #1f2430;
+    --muted: #eee6d9;
+    --muted-foreground: #6b6f7a;
+    --accent: #efe6d8;
+    --accent-foreground: #1f2430;
+    --destructive: #b83b37;
+    --destructive-foreground: #ffffff;
+    --destructive-surface: #f8e5e1;
+    --success: #567460;
+    --success-surface: #edf5ef;
+    --border: #e3daca;
+    --input: #e3daca;
+    --ring: var(--space-color, #ff6a4d);
+    --paper: var(--background);
+    --ink: var(--foreground);
+    --space-color: #ff6a4d;
+    --surface-hover: #f1eade;
+    --overlay: #1f24304d;
+    --shadow-color: #1f243020;
+    --shadow-drag: #1f243018;
+    --grid-guide: #d9cfbf;
+    --grid-outline: #cdbfa9;
+    --drag-handle: #ffe5dc;
+    --drag-handle-foreground: #805c50;
+    --gallery-selected: #f0e5d9;
+    --favorite-accent: #bd432d;
+    --favorite-accent-hover: #a73724;
+    --favorite-accent-foreground: #ffffff;
+    --sidebar-background: var(--card);
+    --sidebar-elevated: var(--background);
+  }
+
+  /* Media tokens also cover the first paint before the entrypoint runs. */
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --background: #1f2430;
+      --foreground: #f7f2e9;
+      --card: #262b38;
+      --card-foreground: #f7f2e9;
+      --popover: #262b38;
+      --popover-foreground: #f7f2e9;
+      --primary: #ff8b73;
+      --primary-foreground: #1f2430;
+      --primary-hover: #ffa18d;
+      --secondary: #303745;
+      --secondary-foreground: #f7f2e9;
+      --muted: #2e3542;
+      --muted-foreground: #b0b6c3;
+      --accent: #353d4c;
+      --accent-foreground: #f7f2e9;
+      --destructive: #ff9c94;
+      --destructive-foreground: #1f2430;
+      --destructive-surface: #442b30;
+      --success: #a0ceb0;
+      --success-surface: #213a2e;
+      --border: #414959;
+      --input: #414959;
+      --surface-hover: #353d4c;
+      --overlay: #0b0e16b3;
+      --shadow-color: #00000066;
+      --shadow-drag: #00000066;
+      --grid-guide: #4b5361;
+      --grid-outline: #6d7686;
+      --drag-handle: #503a36;
+      --drag-handle-foreground: #ffd8ca;
+      --gallery-selected: #353d4c;
+      --favorite-accent: #ff8b73;
+      --favorite-accent-hover: #ffa18d;
+      --favorite-accent-foreground: #1f2430;
+      --sidebar-background: var(--background);
+      --sidebar-elevated: var(--card);
+    }
+  }
+}

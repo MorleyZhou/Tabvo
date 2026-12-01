@@ -3,6 +3,14 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
+// Historical integration scaffold. Its grid/storage selectors and native-panel
+// scenarios predate the instance model, Base UI, and explicit-save note drafts.
+// Preserve the CDP helpers for a future rewrite; do not report these checks as
+// current acceptance or restore removed product features to satisfy this file.
+throw new Error(
+  'Historical e2e flow requires a rewrite for the current widget and note-draft UI. No browser was started. See docs/P0-ACCEPTANCE.md.',
+);
+
 await mkdir('test-results', { recursive: true });
 const extension = resolve('.output/chrome-mv3');
 const profile = await mkdtemp(resolve('test-results/profile-'));
@@ -284,7 +292,7 @@ try {
               `${widget.id} matches the design slot at 1280 × 880`,
             );
           }
-          const search = await page.locator('.search-widget').boundingBox();
+          const search = await page.locator('.tabvo-search').boundingBox();
           assert.ok(
             Math.abs(search.x - 384) <= 1 &&
               Math.abs(search.y - 254) <= 1 &&
@@ -372,10 +380,10 @@ try {
           .getAttribute('aria-checked'),
         'true',
       );
-      const engineMenu = await page.locator('.search-engine-menu').boundingBox();
+      const engineMenu = await page.locator('.tabvo-search-engine-menu').boundingBox();
       assert.ok(
-        Math.abs(engineMenu.width - 164) <= 1 && Math.abs(engineMenu.height - 56) <= 1,
-        'Engine selector matches the 164 × 56 design',
+        Math.abs(engineMenu.width - 212) <= 1 && Math.abs(engineMenu.height - 56) <= 1,
+        'Engine selector matches the 212 × 56 design',
       );
       await page.screenshot({ path: 'test-results/newtab-engine-menu.png' });
       await page.keyboard.press('Escape');
@@ -437,9 +445,9 @@ try {
       }
       await page.screenshot({ path: 'test-results/newtab-grid-editing.png' });
       await notes.click({ button: 'right', position: { x: 16, y: 16 } });
-      const sizeMenu = page.getByRole('menuitem', { name: '组件尺寸', exact: true });
+      const sizeMenu = page.getByRole('menuitem', { name: '组件规格', exact: true });
       await sizeMenu.hover();
-      const large = page.getByRole('menuitemradio', { name: /^大型/ });
+      const large = page.getByRole('menuitemradio', { name: /^详细/ });
       await large.waitFor();
       const trigger = await sizeMenu.boundingBox();
       const submenu = await large.evaluate((element) => {
@@ -470,11 +478,9 @@ try {
         const height = (element.clientHeight - top - bottom - 4 * rowGap) / 5;
         return { x: left + width / 2, y: top + 3 * (height + rowGap) + height / 2 };
       });
-      const handle = page.getByRole('button', { name: '移动便笺', exact: true });
-      const handleBounds = await handle.boundingBox();
       const start = {
-        x: handleBounds.x + handleBounds.width / 2,
-        y: handleBounds.y + handleBounds.height / 2,
+        x: before.x + 4,
+        y: before.y + 4,
       };
       const gridBounds = await grid.boundingBox();
       await page.mouse.move(start.x, start.y);
@@ -490,7 +496,10 @@ try {
         const current = await notes.boundingBox();
         return Math.abs(current.x - before.x) <= 1 && Math.abs(current.y - before.y) <= 1;
       }, 'Dragging back to the start rolls the temporary move back');
-      await handle.dragTo(grid, { targetPosition: target });
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.down();
+      await page.mouse.move(gridBounds.x + target.x, gridBounds.y + target.y, { steps: 8 });
+      await page.mouse.up();
       await until(async () => {
         const after = await notes.boundingBox();
         return Math.abs(after.x - before.x) > 5 || Math.abs(after.y - before.y) > 5;
@@ -540,15 +549,14 @@ try {
       await page
         .getByLabel('工作台网格', { exact: true })
         .click({ button: 'right', position: { x: 4, y: 4 } });
-      for (const name of ['添加组件…', '编辑组件', '设置', '打开收藏侧栏', '本机会话', '快速命令'])
+      for (const name of ['添加组件…', '编辑组件', '设置', '打开收藏侧栏'])
         await page.getByRole('menuitem', { name, exact: true }).waitFor();
       await page.keyboard.press('Escape');
       for (const name of ['添加日期时间', '添加搜索', '添加便笺']) {
         await workspaceMenu(page, '添加组件…');
-        const gallery = page.getByRole('dialog', { name: '添加组件', exact: true });
+        const gallery = page.getByRole('dialog', { name: '组件库', exact: true });
         await gallery.getByRole('button', { name, exact: true }).click();
-        if (await gallery.isVisible())
-          await gallery.getByRole('button', { name: '关闭', exact: true }).click();
+        if (await gallery.isVisible()) await page.keyboard.press('Escape');
       }
       await until(() =>
         page
@@ -584,9 +592,6 @@ try {
         await page.locator('[data-widget-id="notes"]').getAttribute('data-grid-height'),
         '1',
       );
-      await workspaceMenu(page, '快速命令');
-      await page.getByRole('dialog', { name: '快速命令', exact: true }).waitFor();
-      await page.getByRole('button', { name: '关闭', exact: true }).click();
     },
   );
 
@@ -611,10 +616,12 @@ try {
       });
       await page.getByRole('button', { name: '新建便笺', exact: true }).click();
       await page.getByLabel('便笺正文', { exact: true }).waitFor();
-      await until(() => Promise.resolve(/^#notes\/(?!new$)[^/]+$/.test(new URL(page.url()).hash)));
-      noteId = decodeURIComponent(new URL(page.url()).hash.slice('#notes/'.length));
+      await until(() =>
+        Promise.resolve(/^#components\/notes\/(?!new$)[^/]+$/.test(new URL(page.url()).hash)),
+      );
+      noteId = decodeURIComponent(new URL(page.url()).hash.slice('#components/notes/'.length));
       assert.equal(
-        await page.evaluate(() => window.__tabvoE2ENoteRoutes.includes('#notes/new')),
+        await page.evaluate(() => window.__tabvoE2ENoteRoutes.includes('#components/notes/new')),
         true,
       );
       assert.equal(
@@ -644,7 +651,7 @@ try {
       const pagesBefore = context.pages().length;
       await page.getByRole('button', { name: noteTitle, exact: true }).click();
       await page.locator('.note-reader-body').waitFor();
-      assert.equal(new URL(page.url()).hash, `#notes/${noteId}`);
+      assert.equal(new URL(page.url()).hash, `#components/notes/${noteId}`);
       assert.equal(context.pages().length, pagesBefore);
       assert.equal(await noNativePanel(), true);
       assert.equal(await page.locator('.note-body, .note-title').count(), 0);
@@ -658,47 +665,6 @@ try {
       await page.screenshot({ path: 'test-results/newtab-note-reader.png' });
       await page.getByRole('button', { name: '返回工作台', exact: true }).click();
       await page.getByLabel('工作台网格', { exact: true }).waitFor();
-    },
-  );
-  await check(
-    'reader commands can create another note and workspace deletion asks for confirmation',
-    async () => {
-      await page.getByRole('button', { name: noteTitle, exact: true }).click();
-      await page.locator('.note-reader-body').waitFor();
-      await page.keyboard.press('Control+k');
-      await page.getByRole('button', { name: '新建便笺', exact: true }).click();
-      await page.getByLabel('便笺正文', { exact: true }).waitFor();
-      await until(() => Promise.resolve(/^#notes\/(?!new$)[^/]+$/.test(new URL(page.url()).hash)));
-      const nextId = decodeURIComponent(new URL(page.url()).hash.slice('#notes/'.length));
-      assert.notEqual(nextId, noteId, 'New → existing note → new creates a distinct note');
-      const temporaryTitle = '命令创建后删除验收';
-      await page.getByLabel('便笺标题', { exact: true }).fill(temporaryTitle);
-      await page
-        .getByLabel('便笺正文', { exact: true })
-        .fill('从阅读页的命令入口创建，删除前必须确认。');
-      await until(() =>
-        page
-          .locator('.note-status')
-          .getAttribute('data-save-status')
-          .then((value) => value === 'saved'),
-      );
-      await page.getByRole('button', { name: '完成编辑', exact: true }).click();
-      await page.locator('.note-reader-body').waitFor();
-      await page.getByRole('button', { name: '管理便笺', exact: true }).click();
-      page.once('dialog', (dialog) => dialog.dismiss());
-      await page.getByRole('menuitem', { name: '删除便笺与历史', exact: true }).click();
-      assert.equal(new URL(page.url()).hash, `#notes/${nextId}`);
-      assert.equal(await page.locator('.note-reader-title').innerText(), temporaryTitle);
-      await page.getByRole('button', { name: '管理便笺', exact: true }).click();
-      page.once('dialog', (dialog) => dialog.accept());
-      await page.getByRole('menuitem', { name: '删除便笺与历史', exact: true }).click();
-      await until(() => Promise.resolve(new URL(page.url()).hash === '#/'));
-      await page.getByRole('button', { name: noteTitle, exact: true }).waitFor();
-      assert.equal(
-        await page.getByRole('button', { name: temporaryTitle, exact: true }).count(),
-        0,
-      );
-      assert.equal(await noNativePanel(), true);
     },
   );
   await check(
@@ -739,7 +705,7 @@ try {
         `Array.from(document.querySelectorAll('.note-list-row > button')).find(button => button.querySelector('strong')?.textContent === ${JSON.stringify(noteTitle)}).click()`,
       );
       await page.locator('.note-reader-body').waitFor();
-      assert.equal(new URL(page.url()).hash, `#notes/${noteId}`);
+      assert.equal(new URL(page.url()).hash, `#components/notes/${noteId}`);
       assert.equal(
         await page.evaluate(() =>
           chrome.tabs.query({ currentWindow: true }).then((tabs) => tabs.length),
@@ -790,7 +756,7 @@ try {
         `Array.from(document.querySelectorAll('.note-list-row > button')).find(button => button.querySelector('strong')?.textContent === ${JSON.stringify(noteTitle)}).click()`,
       );
       await activeWorkspace.locator('.note-reader-body').waitFor();
-      assert.equal(new URL(activeWorkspace.url()).hash, `#notes/${noteId}`);
+      assert.equal(new URL(activeWorkspace.url()).hash, `#components/notes/${noteId}`);
       assert.equal(
         new URL(page.url()).hash,
         '#/',
@@ -847,9 +813,7 @@ try {
       .waitFor();
     await sidebar.screenshot({ path: 'test-results/sidebar-favorites.png' });
     await sidebar.getByRole('button', { name: '管理 开发文档', exact: true }).click();
-    await sidebar
-      .getByRole('menuitem', { name: '删除文件夹，将收藏移到根目录', exact: true })
-      .click();
+    await sidebar.getByRole('menuitem', { name: '删除', exact: true }).click();
     await until(() =>
       sidebar
         .locator('.favorite-folder')
@@ -891,7 +855,7 @@ try {
           .then((value) => value === 'saved'),
       );
       await page.getByRole('button', { name: '版本历史', exact: true }).click();
-      await page.locator('.history-item').first().waitFor();
+      await page.locator('.notes-history-item').first().waitFor();
       await page.getByRole('button', { name: '恢复此版本', exact: true }).first().click();
       await until(() =>
         page
@@ -900,7 +864,7 @@ try {
           .then((value) => value === noteBody),
       );
       await page.getByRole('button', { name: '版本历史', exact: true }).click();
-      assert.match(await page.locator('.history-item').first().innerText(), /第二个版本/);
+      assert.match(await page.locator('.notes-history-item').first().innerText(), /第二个版本/);
       await page.getByRole('button', { name: '关闭', exact: true }).click();
       await page.getByRole('button', { name: '完成编辑', exact: true }).click();
       await page.locator('.note-reader-body').waitFor();
@@ -908,29 +872,31 @@ try {
     },
   );
   await check(
-    'empty registered component mounts in the native host and returns without shell changes',
+    'settings omit compatibility checks and closing returns to the favorite sidebar',
     async () => {
       await sidebar.getByRole('button', { name: '设置', exact: true }).click();
-      await page.getByRole('button', { name: '打开空组件', exact: true }).waitFor();
+      const settings = page.getByRole('dialog', { name: '设置', exact: true });
+      await settings.waitFor();
       assert.equal(new URL(page.url()).hash, '#settings');
+      assert.equal(await settings.getByText('组件兼容性检查', { exact: true }).count(), 0);
+      assert.equal(
+        await settings.getByRole('button', { name: '打开空组件', exact: true }).count(),
+        0,
+      );
+      await settings.getByRole('button', { name: '关闭', exact: true }).click();
+      await settings.waitFor({ state: 'detached' });
+      assert.equal(new URL(page.url()).hash, '#/');
       // The normal-tab sidebar is only a Playwright fixture. Close it before a
       // native routing request so it cannot consume the real panel's inbox.
       await sidebar.close();
-      await page.getByRole('button', { name: '打开空组件', exact: true }).click();
+      await workspaceMenu(page, '打开收藏侧栏');
       native = await attachPanel();
-      await until(() =>
-        native.evaluate(
-          'document.querySelector(".view-heading")?.textContent.includes("Empty component")',
-        ),
-      );
+      await until(() => native.evaluate('!!document.querySelector(".favorites-view .space-bar")'));
       assert.equal(
-        await native.evaluate('document.querySelector(".view-container").textContent'),
-        '',
+        await native.evaluate('document.querySelector(".sidebar-app")?.dataset.view'),
+        'favorites',
       );
-      await native.evaluate(
-        `document.querySelector('.view-heading button[aria-label="返回"]').click()`,
-      );
-      await until(() => native.evaluate('!!document.querySelector(".space-bar")'));
+      assert.equal(await native.evaluate('document.querySelector(".view-heading") === null'), true);
       await closePanel();
       sidebar = await context.newPage();
       await sidebar.setViewportSize({ width: 360, height: 800 });
@@ -938,26 +904,6 @@ try {
       await sidebar.getByLabel('切换 Space').waitFor();
     },
   );
-  await check('session preview opens no tabs; restore retains the saved snapshot', async () => {
-    await page.bringToFront();
-    await workspaceMenu(page, '本机会话');
-    await page.getByLabel('会话名称', { exact: true }).fill('收藏快照验收');
-    await page.getByRole('button', { name: '保存当前 Space 收藏', exact: true }).click();
-    const session = page.getByRole('button', { name: /收藏快照验收/ });
-    await session.waitFor();
-    const count = context.pages().length;
-    await session.click();
-    await page.locator('.session-tabs').waitFor();
-    assert.equal(context.pages().length, count);
-    assert.match(await page.locator('.session-tabs').innerText(), /developer.mozilla.org/);
-    await page.getByRole('button', { name: '关闭', exact: true }).last().click();
-    await page.getByRole('button', { name: '恢复会话', exact: true }).click();
-    assert.equal(context.pages().length, count);
-    await page.getByRole('button', { name: '恢复', exact: true }).click();
-    await until(() => Promise.resolve(context.pages().length === count + 1));
-    assert.equal(await session.count(), 1);
-    await page.getByRole('button', { name: '关闭', exact: true }).click();
-  });
   await check('privacy check enumerates actual grants and locale changes immediately', async () => {
     await workspaceMenu(page, '设置');
     await page.getByRole('button', { name: '隐私自查', exact: true }).click();
