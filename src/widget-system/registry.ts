@@ -1,14 +1,28 @@
+import { GRID_COLUMNS, GRID_ROWS, GRID_VERSION } from './grid';
 import type {
   AnySidebarProjection,
   AnyWidgetDefinition,
   AnyWidgetImplementation,
   ComponentModule,
+  WidgetCatalogAccent,
   WidgetInstance,
-  WidgetPreset,
+  WidgetSize,
   WorkbenchState,
 } from './contract';
 
 const identifier = /^[a-z][a-z0-9.-]{0,63}$/;
+const sizeIdentifier = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const catalogAccents = new Set<WidgetCatalogAccent>([
+  'blue',
+  'indigo',
+  'violet',
+  'pink',
+  'orange',
+  'yellow',
+  'green',
+  'teal',
+  'slate',
+]);
 
 export function assertJson(value: unknown, depth = 0): void {
   if (depth > 20) throw new Error('Component data is nested too deeply.');
@@ -47,7 +61,7 @@ export type ResolvedWidget =
   | {
       status: 'ready';
       definition: AnyWidgetDefinition;
-      preset: WidgetPreset;
+      size: WidgetSize;
       instance: WidgetInstance;
     }
   | { status: 'unavailable'; reason: string };
@@ -101,33 +115,53 @@ export class ComponentRegistry {
       throw new Error(`Duplicate or invalid component: ${module.id}`);
     if (module.widget) {
       const definition = module.widget;
-      if (
-        definition.type !== module.id ||
-        definition.apiVersion !== 1 ||
-        !definition.presets.length
-      )
+      if (definition.type !== module.id || definition.apiVersion !== 1 || !definition.sizes.length)
         throw new Error('Invalid widget definition.');
-      const seen = new Set<string>();
-      for (const preset of definition.presets) {
+      if (definition.catalog !== undefined) {
+        const catalog = definition.catalog;
+        const description = catalog?.description;
         if (
-          !identifier.test(preset.id) ||
-          seen.has(preset.id) ||
-          !Number.isInteger(preset.columns) ||
-          !Number.isInteger(preset.rows) ||
-          preset.columns < 1 ||
-          preset.columns > 7 ||
-          preset.rows < 1 ||
-          preset.rows > 5
+          !catalog ||
+          typeof catalog !== 'object' ||
+          Array.isArray(catalog) ||
+          !description ||
+          typeof description !== 'object' ||
+          Array.isArray(description) ||
+          typeof description['zh-CN'] !== 'string' ||
+          !description['zh-CN'].trim() ||
+          typeof description.en !== 'string' ||
+          !description.en.trim() ||
+          !catalogAccents.has(catalog.accent)
         )
-          throw new Error('Invalid component preset.');
-        seen.add(preset.id);
+          throw new Error('Invalid widget catalog metadata.');
       }
+      const seen = new Set<string>();
+      const geometries = new Set<string>();
+      for (const size of definition.sizes) {
+        const geometry = `${size.columns}x${size.rows}`;
+        if (
+          !sizeIdentifier.test(size.id) ||
+          seen.has(size.id) ||
+          geometries.has(geometry) ||
+          !Number.isInteger(size.columns) ||
+          !Number.isInteger(size.rows) ||
+          size.columns < 1 ||
+          size.columns > GRID_COLUMNS ||
+          size.rows < 1 ||
+          size.rows > GRID_ROWS
+        )
+          throw new Error('Invalid component size.');
+        seen.add(size.id);
+        geometries.add(geometry);
+      }
+      if (!definition.sizes.some((size) => size.columns === 1 && size.rows === 1))
+        throw new Error('A widget must provide a 1×1 base size.');
       if (
-        !seen.has(definition.defaultPresetId) ||
+        !seen.has(definition.defaultSizeId) ||
         !Number.isSafeInteger(definition.config.version) ||
         definition.config.version < 1
       )
-        throw new Error('Invalid default preset or config version.');
+        throw new Error('Invalid default size or config version.');
       if (
         definition.multiplicity.mode === 'multiple' &&
         definition.multiplicity.maxInstances !== undefined &&
@@ -137,6 +171,8 @@ export class ComponentRegistry {
         throw new Error('Invalid component instance limit.');
       parseConfig(definition, definition.config.createDefault());
       const binding = definition.sidebar;
+      if (binding.mode === 'view' && (!module.sidebar || module.sidebar.id !== binding.viewId))
+        throw new Error('A linked widget must provide its interactive sidebar view.');
       if (
         binding.mode === 'list' &&
         (!module.sidebar ||
@@ -185,8 +221,8 @@ export class ComponentRegistry {
     const definition = this.getWidget(instance.componentType);
     if (!definition)
       return { status: 'unavailable', reason: '组件未注册或已停用 / Component unavailable' };
-    const preset = definition.presets.find((entry) => entry.id === instance.presetId);
-    if (!preset) return { status: 'unavailable', reason: '组件规格不可用 / Preset unavailable' };
+    const size = definition.sizes.find((entry) => entry.id === instance.sizeId);
+    if (!size) return { status: 'unavailable', reason: '组件尺寸不可用 / Size unavailable' };
     if (instance.configVersion !== definition.config.version)
       return {
         status: 'unavailable',
@@ -196,7 +232,7 @@ export class ComponentRegistry {
       return {
         status: 'ready',
         definition,
-        preset,
+        size,
         instance: { ...instance, config: parseConfig(definition, instance.config) },
       };
     } catch (error) {
@@ -223,13 +259,50 @@ export class ComponentRegistry {
       const placement = layout.get(instance.instanceId);
       if (
         !placement ||
-        placement.width !== resolved.preset.columns ||
-        placement.height !== resolved.preset.rows
+        placement.width !== resolved.size.columns ||
+        placement.height !== resolved.size.rows
       )
-        throw new Error('组件尺寸与所选规格不一致。');
+        throw new Error('组件占位与所选尺寸不一致。');
       return structuredClone(resolved.instance);
     });
-    return { revision: state.revision, instances, layout: structuredClone(state.layout) };
+    return {
+      gridVersion: GRID_VERSION,
+      revision: state.revision,
+      instances,
+      layout: structuredClone(state.layout),
+    };
+  };
+
+  /** Retired size IDs retain matching geometry, or shrink safely to the required 1×1 size. */
+  reconcileWorkbenchSizes = (state: WorkbenchState): WorkbenchState => {
+    const placements = new Map(state.layout.map((item) => [item.instanceId, item]));
+    let changed = false;
+    const instances = state.instances.map((instance) => {
+      const definition = this.getWidget(instance.componentType);
+      if (
+        !definition ||
+        instance.configVersion !== definition.config.version ||
+        definition.sizes.some((size) => size.id === instance.sizeId)
+      )
+        return instance;
+      const previous = placements.get(instance.instanceId);
+      if (!previous) return instance;
+      const size =
+        definition.sizes.find(
+          (size) => size.columns === previous.width && size.rows === previous.height,
+        ) ?? definition.sizes.find((size) => size.columns === 1 && size.rows === 1)!;
+      placements.set(instance.instanceId, { ...previous, width: size.columns, height: size.rows });
+      changed = true;
+      return { ...instance, sizeId: size.id, revision: instance.revision + 1 };
+    });
+    return changed
+      ? {
+          ...state,
+          revision: state.revision + 1,
+          instances,
+          layout: state.layout.map((item) => placements.get(item.instanceId)!),
+        }
+      : state;
   };
 
   getDefaultWorkbench = (): WorkbenchState => {
@@ -237,12 +310,12 @@ export class ComponentRegistry {
       layout: WorkbenchState['layout'][number][] = [];
     for (const definition of this.widgets()) {
       if (!definition.defaultPlacement) continue;
-      const preset = definition.presets.find((entry) => entry.id === definition.defaultPresetId)!;
+      const size = definition.sizes.find((entry) => entry.id === definition.defaultSizeId)!;
       const instanceId = `default-${definition.type}`;
       instances.push({
         instanceId,
         componentType: definition.type,
-        presetId: preset.id,
+        sizeId: size.id,
         configVersion: definition.config.version,
         revision: 0,
         config: parseConfig(definition, definition.config.createDefault()),
@@ -250,11 +323,11 @@ export class ComponentRegistry {
       layout.push({
         instanceId,
         ...definition.defaultPlacement,
-        width: preset.columns,
-        height: preset.rows,
+        width: size.columns,
+        height: size.rows,
       });
     }
-    return { revision: 0, instances, layout };
+    return { gridVersion: GRID_VERSION, revision: 0, instances, layout };
   };
 
   loadWidget(type: string): Promise<AnyWidgetImplementation> {

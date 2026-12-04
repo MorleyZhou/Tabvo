@@ -10,17 +10,36 @@ import { NOTES_TYPE, NOTES_VIEW_ID } from './config';
 
 /** Note-specific destinations remain inside the notes component module. */
 export function openWorkspaceNote(
-  itemId?: string,
+  itemId: string,
   previousLink?: WidgetDocumentSidebarLink,
 ): Promise<void> {
   const sidebarLink: WidgetDocumentSidebarLink = {
-    token: itemId && previousLink ? previousLink.token : crypto.randomUUID(),
+    token: previousLink?.token ?? crypto.randomUUID(),
     ...(previousLink?.sourceInstanceId ? { sourceInstanceId: previousLink.sourceInstanceId } : {}),
   };
-  const route: ComponentDocumentRoute =
-    itemId === undefined
-      ? { kind: 'new-component', componentType: NOTES_TYPE, sidebarLink }
-      : { kind: 'component', componentType: NOTES_TYPE, itemId, sidebarLink };
+  const route: ComponentDocumentRoute = {
+    kind: 'component',
+    componentType: NOTES_TYPE,
+    itemId,
+    sidebarLink,
+  };
+  return publishSidebarView(NOTES_VIEW_ID, workspaceSidebarParams(route, 'attach')).then(() =>
+    openWorkspace(route),
+  );
+}
+
+/** Starting a sidebar draft preserves the list scope without creating a record. */
+export function openWorkspaceNoteDraft(previousLink?: WidgetDocumentSidebarLink): Promise<void> {
+  const route: ComponentDocumentRoute = {
+    kind: 'new-component',
+    componentType: NOTES_TYPE,
+    sidebarLink: {
+      token: crypto.randomUUID(),
+      ...(previousLink?.sourceInstanceId
+        ? { sourceInstanceId: previousLink.sourceInstanceId }
+        : {}),
+    },
+  };
   return publishSidebarView(NOTES_VIEW_ID, workspaceSidebarParams(route, 'attach')).then(() =>
     openWorkspace(route),
   );

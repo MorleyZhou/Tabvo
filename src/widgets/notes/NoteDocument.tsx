@@ -1,10 +1,12 @@
 import { Button } from '../../components/ui/button';
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, History, Notebook, Pencil, Check } from 'lucide-react';
+import { History, Pencil, Check } from 'lucide-react';
 import { useTabvo, useT, repository, notice } from '../../ui/store';
 import { Modal, Menu } from '../../ui/primitives';
 import { saveNoteInBackground } from '../../platform/notes';
 import type { Note } from '../../data/repository';
+import { NoteContent } from './NoteContent';
+import { noteContentText } from './content';
 import './note-document.css';
 
 type Draft = Pick<Note, 'title' | 'body'>;
@@ -39,6 +41,7 @@ export function NoteDocument({
   const [history, setHistory] = useState(false);
   const [editing, setEditing] = useState(initialEditing || unsavedDrafts.has(note.id));
   const [externalChange, setExternalChange] = useState(false);
+  const [contentValid, setContentValid] = useState(true);
   const latest = useRef(draft);
   const committed = useRef<Draft>({ title: note.title, body: note.body });
   const submission = useRef<Submission | null>(null);
@@ -98,6 +101,7 @@ export function NoteDocument({
     return dispatch(value);
   }
   async function saveCurrent(): Promise<boolean> {
+    if (!contentValid) return false;
     const requested = latest.current;
     const saved = await save();
     // Keep editing if more input arrived while the button awaited its ack.
@@ -169,19 +173,6 @@ export function NoteDocument({
       aria-label={t('便笺内容', 'Note document')}
     >
       <nav className="document-navigation" aria-label={t('便笺导航', 'Note navigation')}>
-        <Button
-          variant="ghost"
-          className="text-button note-document-back h-8 gap-2 px-0 text-[13px] font-bold"
-          aria-label={t('返回工作台', 'Back to workspace')}
-          onClick={() => {
-            void saveCurrent().then((saved) => {
-              if (saved) back();
-            });
-          }}
-        >
-          <ArrowLeft size={16} />
-          {t('返回工作台', 'Back to workspace')}
-        </Button>
         <div className="document-actions">
           {editing ? (
             <>
@@ -247,10 +238,6 @@ export function NoteDocument({
         className={`document-paper note-document-paper ${editing ? 'document-editing' : ''}`}
       >
         <header className="note-document-header">
-          <div className="document-label">
-            <Notebook size={16} />
-            <span>{t('便笺', 'Notes')}</span>
-          </div>
           {editing ? (
             <input
               className="note-title"
@@ -282,52 +269,28 @@ export function NoteDocument({
           </p>
         )}
         <hr className="document-divider" />
-        {editing ? (
-          <textarea
-            className="note-body"
-            aria-label={t('便笺正文', 'Note body')}
-            placeholder={t('从一个想法开始…', 'Start with a thought…')}
-            value={draft.body}
-            onChange={(e) => edit({ ...latest.current, body: e.target.value })}
-            onBlur={() => {
-              void save();
-            }}
-            onKeyDown={(event) => {
-              if ((event.metaKey || event.ctrlKey) && event.key === 's') {
-                event.preventDefault();
-                void save();
-              }
-            }}
-          />
-        ) : (
-          <div className="note-reader-body">
-            {draft.body || (
-              <span className="muted">
-                {t(
-                  '还没有正文。点击「编辑便笺」开始书写。',
-                  'No text yet. Choose Edit note to start writing.',
-                )}
-              </span>
-            )}
-          </div>
-        )}
+        <NoteContent
+          documentId={note.id}
+          value={draft.body}
+          editable={editing}
+          onValidityChange={setContentValid}
+          onChange={(body) => edit({ ...latest.current, body })}
+          onSave={() => {
+            void save();
+          }}
+        />
         {editing && (
           <div className="note-status" role="status" data-save-status={status}>
-            <span>
-              {status === 'saved' ? (
-                <>
-                  <Check size={12} />
-                  {t('已保存', 'Saved')}
-                </>
-              ) : status === 'saving' ? (
-                t('保存中…', 'Saving…')
-              ) : (
-                t(
-                  '保存失败，正文仍在此处。请缩减内容或重试。',
-                  'Save failed. Your draft is kept here. Reduce the text or retry.',
-                )
-              )}
-            </span>
+            {status !== 'saved' && (
+              <span>
+                {status === 'saving'
+                  ? t('保存中…', 'Saving…')
+                  : t(
+                      '保存失败，正文仍在此处。请缩减内容或重试。',
+                      'Save failed. Your draft is kept here. Reduce the text or retry.',
+                    )}
+              </span>
+            )}
             <Button
               variant="ghost"
               className="text-button"
@@ -348,44 +311,77 @@ export function NoteDocument({
           '最多保留最近 20 版。恢复前会先保存当前正文。',
           'Keeps up to 20 versions. Your current text is saved before restoring.',
         )}
+        wide
       >
-        {!versions.length && (
-          <p className="muted">
-            {t('编辑后会在这里留下历史。', 'Versions appear here after editing.')}
-          </p>
-        )}
-        <div className="notes-history-list">
-          {versions.map((version) => (
-            <div className="notes-history-item" key={version.id}>
-              <strong>{version.title}</strong>
-              <small>{new Date(version.createdAt).toLocaleString(locale)}</small>
-              <pre>{version.body || t('空正文', 'Empty note')}</pre>
-              <Button
-                variant="outline"
-                className="secondary"
-                onClick={() => {
-                  void saveCurrent()
-                    .then(async (saved) => {
-                      if (!saved) return;
-                      const restored = await repository.restoreNoteHistory(note.id, version.id);
-                      const value = { title: restored.title, body: restored.body };
-                      latest.current = value;
-                      committed.current = value;
-                      submission.current = null;
-                      ownWrites.current.push(value);
-                      unsavedDrafts.delete(note.id);
-                      setDraft(value);
-                      setStatus('saved');
-                      setHistory(false);
-                      setExternalChange(false);
-                    })
-                    .catch(notice);
-                }}
+        <div className="notes-history">
+          {versions.length ? (
+            <>
+              <p className="notes-history-summary">
+                {t('已保存的版本', 'Saved versions')}
+                <span>{versions.length}</span>
+              </p>
+              <ol
+                className="notes-history-list"
+                aria-label={t('便笺历史版本', 'Note versions')}
+                tabIndex={0}
               >
-                {t('恢复此版本', 'Restore this version')}
-              </Button>
+                {versions.map((version) => {
+                  const body = noteContentText(
+                    version.body,
+                    t('正文暂时无法读取', 'Content unavailable'),
+                  ).trim();
+                  const preview = body.length > 600 ? `${body.slice(0, 600)}…` : body;
+                  return (
+                    <li className="notes-history-item" key={version.id}>
+                      <header className="notes-history-header">
+                        <h3 title={version.title}>{version.title}</h3>
+                        <time dateTime={new Date(version.createdAt).toISOString()}>
+                          {new Date(version.createdAt).toLocaleString(locale)}
+                        </time>
+                      </header>
+                      <div className="notes-history-preview" data-empty={!body || undefined}>
+                        <pre>{preview || t('空正文', 'Empty note')}</pre>
+                      </div>
+                      <div className="notes-history-actions">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          type="button"
+                          onClick={() => {
+                            void saveCurrent()
+                              .then(async (saved) => {
+                                if (!saved) return;
+                                const restored = await repository.restoreNoteHistory(
+                                  note.id,
+                                  version.id,
+                                );
+                                const value = { title: restored.title, body: restored.body };
+                                latest.current = value;
+                                committed.current = value;
+                                submission.current = null;
+                                ownWrites.current.push(value);
+                                unsavedDrafts.delete(note.id);
+                                setDraft(value);
+                                setStatus('saved');
+                                setHistory(false);
+                                setExternalChange(false);
+                              })
+                              .catch(notice);
+                          }}
+                        >
+                          {t('恢复此版本', 'Restore this version')}
+                        </Button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
+            </>
+          ) : (
+            <div className="notes-history-empty">
+              <p>{t('编辑后会在这里留下历史。', 'Versions appear here after editing.')}</p>
             </div>
-          ))}
+          )}
         </div>
       </Modal>
     </section>

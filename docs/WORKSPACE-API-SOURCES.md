@@ -13,15 +13,17 @@
 
 Hash 由 [workspace.ts](../src/platform/workspace.ts) 的本地纯函数生成和解析。`componentType` 以小写英文字母开头，只允许小写字母、数字、点和连字符，最多 64 字符；`itemId` 只允许 1–100 个英文字母、数字、下划线或连字符，`new` 为保留字。不接受 URL、脚本、转义路径或任意跳转地址。异常 hash 回到工作台首页；格式有效但未注册正文能力的模块显示不可用状态。路由不包含业务正文或访问凭据，也不兼容旧便笺专用路由。
 
-便笺模块自身的 [navigation.ts](../src/widgets/notes/navigation.ts) 将 `openWorkspaceNote(noteId)` 转成 `{ kind: 'component', componentType: 'notes', itemId: noteId }`，无 ID 时使用 `new-component`。例如 `#components/notes/<noteId>` 打开阅读页，由便笺模块提供编辑与历史能力。通用 [正文宿主](../src/workspace/ComponentDocumentHost.tsx) 通过注册表懒加载该模块的 `document`，卸载后不再挂载正文实现。侧栏继续只显示列表和入口。
+便笺模块自身的 [navigation.ts](../src/widgets/notes/navigation.ts) 将 `openWorkspaceNote(noteId)` 转成 `{ kind: 'component', componentType: 'notes', itemId: noteId }`；卡片入口 `openWorkspaceNoteFromWidget(instanceId)` 使用 `new-component`。例如 `#components/notes/<noteId>` 打开阅读页，由便笺模块提供编辑与历史能力。通用 [正文宿主](../src/workspace/ComponentDocumentHost.tsx) 通过注册表懒加载该模块的 `document`，卸载后不再挂载正文实现。侧栏继续只显示列表和入口。
 
-`new-component` 对便笺代表空白草稿首页。卡片标题、空白、条目和文本“新建”都进入这个首页，不从卡片直接打开已有详情。打开页面、输入或失焦均不调用创建接口；用户首次显式保存后才产生便笺记录并进入正文路由。已有便笺由侧栏列表选择，侧栏也提供便笺工作台入口。
+`new-component` 对便笺代表空白草稿首页。卡片标题、空白和条目都进入这个首页，不从卡片直接打开已有详情。打开页面、输入或失焦均不调用创建接口；用户首次显式保存后才产生便笺记录并进入正文路由。已有便笺由侧栏列表选择。按 2026-12-03 调整，卡片不再展示单独的新建按钮，侧栏也不再提供联动工作台按钮；侧栏新增按钮调用 `openWorkspaceNoteDraft`，保留来源实例并生成新 token，打开空白草稿，草稿重置不产生业务数据。
 
-联动方向由工作台发起：进入便笺工作台时自动打开对应便笺列表，返回网格时侧栏恢复收藏。侧栏自己的返回只改变侧栏视图，不反向改变工作台路由。两端仍通过小型路由标识联动，不传整份数据或正文。
+进入便笺工作台时自动打开对应便笺列表，返回网格时侧栏恢复收藏。侧栏返回收藏时，也通知同窗口、同联动 token 与组件类型的已打开正文或草稿返回网格；异步浏览器查询后再次检查当前路由，不创建或激活标签，不影响不匹配的工作台。两端通过小型路由标识联动，不传整份数据或正文。
+
+`openWorkspace(route)` 在页面内通过 `buildWorkspaceHash` 编码；跨 runtime 的 `tabvo:workspace-open` 消息只传 `requestId`、`windowId` 与规范 `hash`。后台使用同一个编解码器进行完整往返校验后重建路由，拒绝额外字段和不规范路径。侧栏返回使用独立 `tabvo:workspace-return` 消息，不走会创建标签的工作台打开接口。
 
 ## 网格实例与侧栏来源
 
-工作台持久化 `WorkbenchState { revision, instances, layout }`。每个实例有独立的类型、预设、配置版本、配置和实例版本；通用网格、组件库、设置和预览均从注册表读取定义，不按日期时间、搜索或便笺类型写分支。组件允许的预设与实例数量由自身定义决定。当前使用实例模型，不提供旧数据迁移。
+工作台持久化 `WorkbenchState { revision, instances, layout }`。每个实例有独立的类型、`sizeId`、配置版本、配置和实例版本；通用网格、组件库、设置和预览均从注册表读取定义，不按日期时间、搜索或便笺类型写分支。组件允许的尺寸由自身的 `sizes` 声明，实例数量同样由自身定义决定；每个尺寸的业务内容由组件控制，工作台只处理摆放区域和布局。当前使用实例模型，不提供旧数据迁移。
 
 组件的 `ctx.openSidebar()` 通过 [请求生成器](../src/widget-system/sidebar.ts) 同步核验当前来源实例与注册定义，只发送 `viewId` 和 `params.widget: { version: 1, sourceInstanceId, selectedItemId? }`。列表范围由侧栏读取最新实例配置后生成，参数不含正文、配置或条目快照。`sidebar.mode: 'none'` 的日期时间和搜索拒绝这一调用；来源不存在、模块失效或配置无法解析时同样拒绝。便笺列表投影仅返回条目 ID、标题和更新时间，阅读正文另走工作台路由。
 

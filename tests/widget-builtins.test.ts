@@ -17,7 +17,18 @@ describe('automatic widget module discovery', () => {
         .list()
         .map((module) => module.id)
         .sort(),
-    ).toEqual(['clock', 'favorites', 'notes', 'search']);
+    ).toEqual([
+      'calculator',
+      'calendar',
+      'clock',
+      'countdown',
+      'favorites',
+      'focus',
+      'notes',
+      'search',
+      'text-tools',
+      'todos',
+    ]);
     const state = (await repository.initialize()).settings.workbench!;
     expect(state.instances.map((instance) => instance.componentType).sort()).toEqual([
       'clock',
@@ -33,6 +44,10 @@ describe('automatic widget module discovery', () => {
   it('loads registered widget, sidebar, document and list projection entrypoints', async () => {
     for (const module of componentRegistry.list()) {
       if (module.widget) {
+        expect(
+          module.widget.sizes.some((size) => size.columns === 1 && size.rows === 1),
+          module.id,
+        ).toBe(true);
         const code = await componentRegistry.loadWidget(module.id);
         expect(code.View).toBeDefined();
         expect(code.Preview).toBeDefined();

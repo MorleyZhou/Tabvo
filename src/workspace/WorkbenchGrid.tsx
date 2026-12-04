@@ -19,21 +19,25 @@ import {
   ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from '../components/ui/context-menu';
-import { Check, GripVertical, Minus, Plus, Settings, Sidebar } from 'lucide-react';
+import { Plus, Settings, Sidebar, Trash2 } from 'lucide-react';
 import { useComponents } from '../widget-system/react';
+import { formatWidgetSize } from '../widget-system/size';
 import type { WidgetInstance, WidgetPlacement, WorkbenchState } from '../widget-system/contract';
 import { act, notice, repository, useTabvo, useT } from '../ui/store';
 import { openSidebarView } from '../platform/browser';
 import {
   addWidget,
   addWidgetInViewport,
-  moveWidgetInViewport,
+  rearrangeWidgetInViewport,
   projectViewport,
   removeWidget,
-  resizeWidget,
 } from './layout';
+import { applyWidgetSizeChange, WidgetSizeChangeError } from './resize';
 import { WidgetFrame, WidgetSettingsDialog } from './WidgetFrame';
 import { WidgetGallery } from './WidgetGallery';
+import { useLayoutMotion } from './useLayoutMotion';
+import { canStartWidgetDrag, WidgetHoldGesture } from './drag';
+import { GRID_ROWS } from '../widget-system/grid';
 import './workbench-menu.css';
 
 const empty: WorkbenchState = { revision: 0, instances: [], layout: [] };
@@ -45,19 +49,28 @@ function useColumns() {
     addEventListener('resize', update);
     return () => removeEventListener('resize', update);
   }, []);
-  return width <= 600 ? 2 : width <= 1000 ? 5 : 7;
+  return width <= 600 ? 4 : width <= 1000 ? 10 : 14;
 }
+
 export function WorkbenchGrid({ onSettings }: { onSettings: () => void }) {
   const { snapshot } = useTabvo(),
     t = useT(),
     registry = useComponents();
   const persisted = snapshot?.settings.workbench ?? empty;
-  const [draft, setDraft] = useState<WorkbenchState | null>(null);
   const [committed, setCommitted] = useState<WorkbenchState | null>(null);
+  const [pending, setPending] = useState<WorkbenchState | null>(null);
   const [gallery, setGallery] = useState(false),
     [saving, setSaving] = useState(false);
+  const savingRef = useRef(false),
+    alive = useRef(true);
   const [contextId, setContextId] = useState<string | null>(null);
-  const [settingsId, setSettingsId] = useState<string | null>(null);
+  const settingsSequence = useRef(0);
+  const [settingsDialog, setSettingsDialog] = useState<{
+    sequence: number;
+    instance: WidgetInstance;
+    open: boolean;
+  } | null>(null);
+  const settingsId = settingsDialog?.instance.instanceId;
   const [announcement, setAnnouncement] = useState('');
   const [dragging, setDragging] = useState<{
     id: string;
@@ -65,22 +78,31 @@ export function WorkbenchGrid({ onSettings }: { onSettings: () => void }) {
     y: number;
     valid: boolean;
   } | null>(null);
-  const editing = draft !== null;
-  const state =
-    draft ?? (committed && committed.revision > persisted.revision ? committed : persisted);
-  const language = snapshot?.settings.language ?? 'zh-CN';
+  const savedState = committed && committed.revision > persisted.revision ? committed : persisted;
+  const state = pending ?? savedState;
   const columns = useColumns(),
     grid = useRef<HTMLDivElement>(null);
   const viewport = projectViewport(state.layout, columns),
     projected = viewport.layout,
     rows = viewport.rows;
+  useLayoutMotion(
+    grid,
+    JSON.stringify(
+      projected.map(({ instanceId, x, y, width, height }) => [instanceId, x, y, width, height]),
+    ),
+    dragging !== null,
+  );
   const stateRef = useRef(state);
   stateRef.current = state;
-  const editingRef = useRef(editing);
-  editingRef.current = editing;
+  const savedStateRef = useRef(savedState);
+  savedStateRef.current = savedState;
+  const clickGate = useRef<{ id: string; pointerId: number; until: number } | null>(null);
   const drag = useRef<{
     id: string;
     pointerId: number;
+    pointerType: string;
+    hold: WidgetHoldGesture;
+    element: HTMLDivElement;
     clientX: number;
     clientY: number;
     offsetX: number;
@@ -96,81 +118,144 @@ export function WorkbenchGrid({ onSettings }: { onSettings: () => void }) {
     state: WorkbenchState;
     next: WidgetPlacement[] | null;
   } | null>(null);
-  const galleryDrag = useRef<{ type: string; presetId: string; payload: string } | null>(null);
+  const galleryDrag = useRef<{
+    type: string;
+    sizeId: string;
+    payload: string;
+    generation: number;
+  } | null>(null);
   useEffect(() => {
     if (committed && persisted.revision >= committed.revision) setCommitted(null);
   }, [persisted.revision, committed]);
-  function title(instance: WidgetInstance) {
-    return (
-      registry.getWidget(instance.componentType)?.title[language] ??
-      t('不可用组件', 'Unavailable widget')
-    );
-  }
-  function change(next: WorkbenchState) {
-    if (!saving && snapshot) setDraft(next);
-  }
-  function begin() {
-    if (!saving && snapshot && !drag.current) setDraft(structuredClone(state));
-  }
+
   function cancelDrag() {
+    const current = drag.current;
     drag.current = null;
-    setDragging(null);
+    current?.hold.cancel();
+    if (current?.element.hasPointerCapture(current.pointerId))
+      current.element.releasePointerCapture(current.pointerId);
+    if (alive.current) setDragging(null);
   }
   useEffect(() => {
+    alive.current = true;
     const cancel = (event: KeyboardEvent) => {
-      if (
-        event.key === 'Escape' &&
-        !event.defaultPrevented &&
-        !(event.target as Element | null)?.closest('[role=dialog],[role=menu]') &&
-        editingRef.current &&
-        !saving
-      ) {
+      if (event.key === 'Escape' && drag.current) {
+        event.preventDefault();
         cancelDrag();
-        setDraft(null);
       }
+    };
+    const hide = () => {
+      if (document.hidden) cancelDrag();
+    };
+    const releaseCandidate = (event: globalThis.PointerEvent) => {
+      if (clickGate.current?.pointerId === event.pointerId)
+        clickGate.current.until = performance.now() + 500;
+      if (drag.current?.pointerId === event.pointerId && !drag.current.hold.active) cancelDrag();
+    };
+    const cancelPointer = (event: globalThis.PointerEvent) => {
+      if (event.pointerId === drag.current?.pointerId) cancelDrag();
+    };
+    const additionalPointer = (event: globalThis.PointerEvent) => {
+      if (!event.isPrimary && drag.current?.pointerType === 'touch') cancelDrag();
+    };
+    // React's touch listener is passive. Prevent panning only after the hold
+    // activates, leaving early movement and all unrelated touches native.
+    const guardTouchMove = (event: TouchEvent) => {
+      if (drag.current?.pointerType === 'touch' && drag.current.hold.active && event.cancelable)
+        event.preventDefault();
     };
     addEventListener('keydown', cancel);
     addEventListener('resize', cancelDrag);
+    addEventListener('blur', cancelDrag);
+    addEventListener('scroll', cancelDrag, { passive: true });
+    addEventListener('pointerup', releaseCandidate, true);
+    addEventListener('pointercancel', cancelPointer, true);
+    addEventListener('pointerdown', additionalPointer, true);
+    addEventListener('touchmove', guardTouchMove, { passive: false });
+    document.addEventListener('visibilitychange', hide);
     return () => {
+      alive.current = false;
+      cancelDrag();
       removeEventListener('keydown', cancel);
       removeEventListener('resize', cancelDrag);
+      removeEventListener('blur', cancelDrag);
+      removeEventListener('scroll', cancelDrag);
+      removeEventListener('pointerup', releaseCandidate, true);
+      removeEventListener('pointercancel', cancelPointer, true);
+      removeEventListener('pointerdown', additionalPointer, true);
+      removeEventListener('touchmove', guardTouchMove);
+      document.removeEventListener('visibilitychange', hide);
     };
-  }, [saving]);
-  function finish() {
-    if (!draft || saving || drag.current) return;
+  }, []);
+
+  function accept(saved: WorkbenchState) {
+    if (saved.revision >= savedStateRef.current.revision) {
+      savedStateRef.current = saved;
+      stateRef.current = saved;
+      setCommitted(saved);
+    } else stateRef.current = savedStateRef.current;
+  }
+  async function saveChange(next: WorkbenchState, message: string) {
+    if (savingRef.current || !snapshot)
+      throw new Error(t('请稍后重试。', 'Please try again shortly.'));
+    savingRef.current = true;
     setSaving(true);
-    void repository
-      .saveWorkbench(draft, draft.revision)
-      .then((saved) => {
-        setCommitted(saved);
-        setDraft(null);
-        setAnnouncement(t('布局已保存', 'Layout saved'));
-      })
-      .catch(notice)
-      .finally(() => setSaving(false));
+    stateRef.current = next;
+    setPending(next);
+    try {
+      const saved = await repository.saveWorkbench(next, next.revision);
+      if (alive.current) {
+        accept(saved);
+        setAnnouncement(message);
+      }
+    } finally {
+      savingRef.current = false;
+      if (alive.current) {
+        stateRef.current = savedStateRef.current;
+        setPending(null);
+        setSaving(false);
+      }
+    }
   }
-  function changePreset(instanceId: string, presetId: string) {
-    if (saving || drag.current) return;
-    const instance = state.instances.find((entry) => entry.instanceId === instanceId);
-    const definition = instance && registry.getWidget(instance.componentType);
-    const preset = definition?.presets.find((entry) => entry.id === presetId);
-    if (!instance || !preset) throw new Error(t('组件规格不可用。', 'Widget preset unavailable.'));
-    const next = resizeWidget(state.layout, instanceId, preset);
-    if (!next) throw new Error(t('这里没有足够的空位。', 'There is not enough room here.'));
-    change({
-      ...state,
-      instances: state.instances.map((entry) =>
-        entry.instanceId === instanceId ? { ...entry, presetId } : entry,
-      ),
-      layout: next,
-    });
+
+  async function changeSize(instanceId: string, sizeId: string): Promise<void> {
+    try {
+      const result = await applyWidgetSizeChange(
+        {
+          state: stateRef.current,
+          blocked: !snapshot || !!drag.current,
+          lock: savingRef,
+          getSize: (type, id) => registry.getWidget(type)?.sizes.find((entry) => entry.id === id),
+          save: (next, revision) => repository.saveWorkbench(next, revision),
+          commit: accept,
+          setSaving,
+        },
+        instanceId,
+        sizeId,
+      );
+      if (result === 'saved') setAnnouncement(t('尺寸已保存', 'Size saved'));
+    } catch (error) {
+      if (!(error instanceof WidgetSizeChangeError)) throw error;
+      if (error.code === 'UNAVAILABLE')
+        throw new Error(t('组件尺寸不可用。', 'Widget size unavailable.'));
+      if (error.code === 'NO_ROOM')
+        throw new Error(t('这里没有足够的空位。', 'There is not enough room here.'));
+      throw new Error(
+        t(
+          '工作台正在处理操作，请稍后重试。',
+          'Wait for the current workspace operation to finish.',
+        ),
+      );
+    }
   }
-  function add(type: string, presetId: string, position?: { x: number; y: number }) {
-    if (saving || !snapshot || drag.current) return;
+
+  async function add(type: string, sizeId: string, position?: { x: number; y: number }) {
+    if (savingRef.current || !snapshot || drag.current) return;
+    const current = stateRef.current;
     const definition = registry.getWidget(type),
-      preset = definition?.presets.find((entry) => entry.id === presetId);
-    if (!definition || !preset) throw new Error(t('组件不可用。', 'Widget unavailable.'));
-    const count = state.instances.filter((entry) => entry.componentType === type).length;
+      size = definition?.sizes.find((entry) => entry.id === sizeId);
+    if (!definition || !size) throw new Error(t('组件不可用。', 'Widget unavailable.'));
+    const count = current.instances.filter((entry) => entry.componentType === type).length;
     const limit =
       definition.multiplicity.mode === 'single' ? 1 : definition.multiplicity.maxInstances;
     if (limit !== undefined && count >= limit)
@@ -181,7 +266,7 @@ export function WorkbenchGrid({ onSettings }: { onSettings: () => void }) {
     const instance: WidgetInstance = {
       instanceId,
       componentType: type,
-      presetId,
+      sizeId,
       configVersion: definition.config.version,
       revision: 0,
       config: definition.config.parse(definition.config.createDefault()),
@@ -190,12 +275,12 @@ export function WorkbenchGrid({ onSettings }: { onSettings: () => void }) {
       instanceId,
       x: definition.defaultPlacement?.x ?? 0,
       y: definition.defaultPlacement?.y ?? 0,
-      width: preset.columns,
-      height: preset.rows,
+      width: size.columns,
+      height: size.rows,
     };
     const layout = position
-      ? addWidgetInViewport(state.layout, placement, position.x, position.y, columns, rows)
-      : addWidget(state.layout, placement);
+      ? addWidgetInViewport(current.layout, placement, position.x, position.y, columns, rows)
+      : addWidget(current.layout, placement);
     if (!layout)
       throw new Error(
         t(
@@ -203,18 +288,23 @@ export function WorkbenchGrid({ onSettings }: { onSettings: () => void }) {
           'There is not enough room here. Try another position.',
         ),
       );
-    change({ ...state, instances: [...state.instances, instance], layout });
-    setGallery(false);
     galleryDrag.current = null;
-    setAnnouncement(t('组件已添加，点击完成保存。', 'Widget added. Choose Done to save.'));
+    await saveChange(
+      { ...current, instances: [...current.instances, instance], layout },
+      t('组件已添加', 'Widget added'),
+    );
   }
-  function remove(instanceId: string) {
-    if (saving || drag.current) return;
-    change({
-      ...state,
-      instances: state.instances.filter((entry) => entry.instanceId !== instanceId),
-      layout: removeWidget(state.layout, instanceId),
-    });
+  async function remove(instanceId: string) {
+    if (savingRef.current || drag.current) return;
+    const current = stateRef.current;
+    await saveChange(
+      {
+        ...current,
+        instances: current.instances.filter((entry) => entry.instanceId !== instanceId),
+        layout: removeWidget(current.layout, instanceId),
+      },
+      t('组件已移除', 'Widget removed'),
+    );
   }
   function metrics() {
     const element = grid.current!,
@@ -232,20 +322,20 @@ export function WorkbenchGrid({ onSettings }: { onSettings: () => void }) {
     };
   }
   function startDrag(event: PointerEvent<HTMLDivElement>, id: string) {
-    if (!editing || saving || !snapshot || event.button !== 0 || drag.current) return;
-    const target = event.target as Element;
-    if (
-      !target.closest('[data-widget-drag-handle]') &&
-      target.closest(
-        'button,a,input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="button"],[role="textbox"],[role="combobox"]',
-      )
-    )
+    if (!event.currentTarget.contains(event.target as Node)) return;
+    if (!drag.current) clickGate.current = null;
+    if (savingRef.current || !snapshot || event.button !== 0 || !event.isPrimary || drag.current)
       return;
+    if (!canStartWidgetDrag(event.target as Element)) return;
     const box = metrics(),
-      item = projected.find((entry) => entry.instanceId === id)!;
+      item = projected.find((entry) => entry.instanceId === id);
+    if (!item) return;
     drag.current = {
       id,
       pointerId: event.pointerId,
+      pointerType: event.pointerType,
+      hold: new WidgetHoldGesture(),
+      element: event.currentTarget,
       clientX: event.clientX,
       clientY: event.clientY,
       offsetX: event.clientX - box.left - item.x * box.cellX,
@@ -255,19 +345,47 @@ export function WorkbenchGrid({ onSettings }: { onSettings: () => void }) {
       startY: item.y,
       columns,
       rows,
-      state,
+      state: stateRef.current,
       next: null,
     };
-    setDragging({ id, x: 0, y: 0, valid: true });
-    event.currentTarget.setPointerCapture(event.pointerId);
-    event.preventDefault();
+    const candidate = drag.current;
+    candidate.hold.start(() => {
+      if (
+        drag.current !== candidate ||
+        !alive.current ||
+        savingRef.current ||
+        document.hidden ||
+        stateRef.current !== candidate.state
+      ) {
+        if (drag.current === candidate) cancelDrag();
+        return;
+      }
+      candidate.element.setPointerCapture(candidate.pointerId);
+      clickGate.current = { id, pointerId: candidate.pointerId, until: performance.now() + 500 };
+      setDragging({ id, x: 0, y: 0, valid: true });
+      setAnnouncement(t('可以拖动组件，松手保存。', 'Drag the widget, then release to save.'));
+    });
   }
   function moveDrag(event: PointerEvent<HTMLDivElement>) {
     const item = drag.current;
     if (!item || item.pointerId !== event.pointerId) return;
-    const x = Math.round((event.clientX - item.offsetX - item.left) / item.cellX),
-      y = Math.round((event.clientY - item.offsetY - item.top) / item.cellY);
-    const next = moveWidgetInViewport(item.state.layout, item.id, x, y, item.columns, item.rows);
+    if (
+      !item.hold.move(event.clientX - item.clientX, event.clientY - item.clientY, item.pointerType)
+    ) {
+      if (!item.hold.waiting) cancelDrag();
+      return;
+    }
+    clickGate.current = { id: item.id, pointerId: item.pointerId, until: performance.now() + 500 };
+    const x = Math.round((event.clientX - item.offsetX - item.left) / item.cellX);
+    const y = Math.round((event.clientY - item.offsetY - item.top) / item.cellY);
+    const next = rearrangeWidgetInViewport(
+      item.state.layout,
+      item.id,
+      x,
+      y,
+      item.columns,
+      item.rows,
+    );
     item.next = x === item.startX && y === item.startY ? null : next;
     setDragging({
       id: item.id,
@@ -275,22 +393,30 @@ export function WorkbenchGrid({ onSettings }: { onSettings: () => void }) {
       y: event.clientY - item.clientY,
       valid: next !== null,
     });
+    event.preventDefault();
   }
   function endDrag(event: PointerEvent<HTMLDivElement>) {
     const item = drag.current;
     if (!item || item.pointerId !== event.pointerId) return;
-    moveDrag(event);
-    drag.current = null;
-    setDragging(null);
-    if (item.next) change({ ...item.state, layout: item.next });
+    const active = item.hold.active;
+    if (active) moveDrag(event);
+    cancelDrag();
+    if (!active) return;
+    clickGate.current = { id: item.id, pointerId: item.pointerId, until: performance.now() + 500 };
+    event.preventDefault();
+    if (item.next)
+      void saveChange(
+        { ...item.state, layout: item.next },
+        t('位置已保存', 'Position saved'),
+      ).catch(notice);
   }
-  function startGalleryDrag(event: DragEvent<HTMLElement>, type: string, presetId: string) {
-    if (saving || drag.current) {
+  function startGalleryDrag(event: DragEvent<HTMLElement>, type: string, sizeId: string) {
+    if (savingRef.current || drag.current) {
       event.preventDefault();
       return;
     }
-    const payload = JSON.stringify({ type, presetId, token: crypto.randomUUID() });
-    galleryDrag.current = { type, presetId, payload };
+    const payload = JSON.stringify({ type, sizeId, token: crypto.randomUUID() });
+    galleryDrag.current = { type, sizeId, payload, generation: registry.versionOf(type) };
     event.dataTransfer.effectAllowed = 'copy';
     event.dataTransfer.setData(galleryDragType, payload);
   }
@@ -300,19 +426,26 @@ export function WorkbenchGrid({ onSettings }: { onSettings: () => void }) {
     event.preventDefault();
     galleryDrag.current = null;
     if (event.dataTransfer.getData(galleryDragType) !== source.payload) return;
+    if (registry.versionOf(source.type) !== source.generation) return;
     const box = metrics();
-    try {
-      add(source.type, source.presetId, {
-        x: Math.floor((event.clientX - box.left) / box.cellX),
-        y: Math.floor((event.clientY - box.top) / box.cellY),
-      });
-    } catch (error) {
-      notice(error);
-    }
+    void add(source.type, source.sizeId, {
+      x: Math.floor((event.clientX - box.left) / box.cellX),
+      y: Math.floor((event.clientY - box.top) / box.cellY),
+    }).catch(notice);
   }
+
   const selected = state.instances.find((entry) => entry.instanceId === contextId);
   const selectedDefinition = selected && registry.getWidget(selected.componentType);
-  const settingsInstance = persisted.instances.find((entry) => entry.instanceId === settingsId);
+  const liveSettingsInstance = savedState.instances.find(
+    (entry) => entry.instanceId === settingsId,
+  );
+  const settingsInstance = liveSettingsInstance ?? settingsDialog?.instance;
+  useEffect(() => {
+    if (settingsDialog?.open && !liveSettingsInstance)
+      setSettingsDialog((current) =>
+        current?.sequence === settingsDialog.sequence ? { ...current, open: false } : current,
+      );
+  }, [settingsDialog?.sequence, settingsDialog?.open, liveSettingsInstance]);
   const defaultSidebar =
     registry.list().find((entry) => entry.sidebar?.default)?.sidebar ??
     registry.list().find((entry) => entry.sidebar)?.sidebar;
@@ -321,19 +454,22 @@ export function WorkbenchGrid({ onSettings }: { onSettings: () => void }) {
       <ContextMenuItem
         className="workspace-menu-item"
         disabled={saving || !snapshot || disabled}
-        onClick={action}
+        onClick={() => {
+          if (!savingRef.current && snapshot) action();
+        }}
       >
         {icon}
         <span>{label}</span>
       </ContextMenuItem>
     );
   }
+
   return (
     <>
       <ContextMenu>
         <ContextMenuTrigger
           ref={grid}
-          className={'workspace-grid ' + (editing ? 'is-editing' : '')}
+          className={'workspace-grid' + (dragging ? ' is-rearranging' : '')}
           role="region"
           aria-label={t('工作台网格', 'Workspace grid')}
           tabIndex={0}
@@ -342,7 +478,7 @@ export function WorkbenchGrid({ onSettings }: { onSettings: () => void }) {
             {
               '--grid-columns': columns,
               '--grid-rows': rows,
-              minHeight: rows > 5 ? rows * 128 + 80 : undefined,
+              minHeight: rows > GRID_ROWS ? rows * 64 + 80 : undefined,
             } as CSSProperties
           }
           onDragOver={(event) => {
@@ -352,36 +488,34 @@ export function WorkbenchGrid({ onSettings }: { onSettings: () => void }) {
             }
           }}
           onDrop={drop}
-          onContextMenuCapture={(event) =>
+          onTouchStart={(event) => {
+            // Widget holds belong to arrangement, not Base UI's 500ms menu timer.
+            if (
+              !event.currentTarget.contains(event.target as Node) ||
+              (event.target as Element).closest('[data-instance-id]')
+            )
+              event.preventBaseUIHandler();
+          }}
+          onContextMenu={(event) => {
+            if (!event.currentTarget.contains(event.target as Node)) event.preventBaseUIHandler();
+          }}
+          onContextMenuCapture={(event) => {
+            if (!event.currentTarget.contains(event.target as Node)) return;
+            const held =
+              drag.current?.hold.active ||
+              (clickGate.current && performance.now() <= clickGate.current.until);
+            if (held) {
+              event.preventDefault();
+              event.stopPropagation();
+              return;
+            }
+            cancelDrag();
             setContextId(
               (event.target as Element).closest<HTMLElement>('[data-instance-id]')?.dataset
                 .instanceId ?? null,
-            )
-          }
+            );
+          }}
         >
-          {editing &&
-            Array.from({ length: columns * rows }, (_, index) => index)
-              .filter(
-                (index) =>
-                  !projected.some(
-                    (item) =>
-                      index % columns >= item.x &&
-                      index % columns < item.x + item.width &&
-                      Math.floor(index / columns) >= item.y &&
-                      Math.floor(index / columns) < item.y + item.height,
-                  ),
-              )
-              .map((index) => (
-                <div
-                  key={'cell-' + index}
-                  className="grid-cell-guide"
-                  aria-hidden="true"
-                  style={{
-                    gridColumn: (index % columns) + 1,
-                    gridRow: Math.floor(index / columns) + 1,
-                  }}
-                />
-              ))}
           {projected.map((placement) => {
             const instance = state.instances.find(
               (entry) => entry.instanceId === placement.instanceId,
@@ -405,63 +539,41 @@ export function WorkbenchGrid({ onSettings }: { onSettings: () => void }) {
                       ? 'translate(' + dragging.x + 'px, ' + dragging.y + 'px)'
                       : undefined,
                 }}
-                onPointerDown={(event) => startDrag(event, instance.instanceId)}
+                onPointerDownCapture={(event) => startDrag(event, instance.instanceId)}
                 onPointerMove={moveDrag}
                 onPointerUp={endDrag}
+                onPointerLeave={() => {
+                  if (drag.current?.id === instance.instanceId && drag.current.hold.waiting)
+                    cancelDrag();
+                }}
                 onPointerCancel={(event) => {
                   if (event.pointerId === drag.current?.pointerId) cancelDrag();
                 }}
                 onLostPointerCapture={(event) => {
                   if (event.pointerId === drag.current?.pointerId) cancelDrag();
                 }}
+                onClickCapture={(event) => {
+                  if (
+                    event.detail > 0 &&
+                    clickGate.current?.id === instance.instanceId &&
+                    performance.now() <= clickGate.current.until
+                  ) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    clickGate.current = null;
+                  }
+                }}
+                onDragStart={(event) => {
+                  if (drag.current?.id === instance.instanceId) event.preventDefault();
+                }}
               >
                 <div className="widget-content">
                   <WidgetFrame
                     instance={instance}
-                    editing={editing}
-                    onPresetChange={(presetId) => changePreset(instance.instanceId, presetId)}
+                    editing={dragging !== null}
+                    onSizeChange={(sizeId) => changeSize(instance.instanceId, sizeId)}
                   />
                 </div>
-                {editing && (
-                  <div className="widget-edit-controls">
-                    <button
-                      className="widget-drag-handle"
-                      data-widget-drag-handle
-                      aria-label={t('移动' + title(instance), 'Move ' + title(instance))}
-                      onKeyDown={(event) => {
-                        const delta: Record<string, [number, number]> = {
-                          ArrowLeft: [-1, 0],
-                          ArrowRight: [1, 0],
-                          ArrowUp: [0, -1],
-                          ArrowDown: [0, 1],
-                        };
-                        const step = delta[event.key];
-                        if (!step) return;
-                        event.preventDefault();
-                        const next = moveWidgetInViewport(
-                          state.layout,
-                          instance.instanceId,
-                          placement.x + step[0],
-                          placement.y + step[1],
-                          columns,
-                          rows,
-                        );
-                        if (next) change({ ...state, layout: next });
-                        else notice(t('这里没有足够的空位。', 'There is not enough room here.'));
-                      }}
-                    >
-                      <GripVertical size={16} />
-                    </button>
-                    <button
-                      className="widget-remove"
-                      disabled={dragging !== null}
-                      aria-label={t('移除' + title(instance), 'Remove ' + title(instance))}
-                      onClick={() => remove(instance.instanceId)}
-                    >
-                      <Minus size={14} />
-                    </button>
-                  </div>
-                )}
               </div>
             );
           })}
@@ -476,49 +588,57 @@ export function WorkbenchGrid({ onSettings }: { onSettings: () => void }) {
             () => setGallery(true),
             dragging !== null,
           )}
-          {menu(
-            t('编辑组件', 'Edit widgets'),
-            <GripVertical size={16} />,
-            begin,
-            dragging !== null,
-          )}
           {selected &&
             menu(
               t('组件设置', 'Widget settings'),
               <Settings size={16} />,
-              () => setSettingsId(selected.instanceId),
-              editing || !selectedDefinition,
+              () =>
+                setSettingsDialog({
+                  sequence: ++settingsSequence.current,
+                  instance: selected,
+                  open: true,
+                }),
+              !selectedDefinition || dragging !== null,
             )}
-          {selected && selectedDefinition && selectedDefinition.presets.length > 1 && (
+          {selected && selectedDefinition && selectedDefinition.sizes.length > 1 && (
             <ContextMenuSub>
-              <ContextMenuSubTrigger className="workspace-menu-item">
-                <span>{t('组件规格', 'Widget preset')}</span>
+              <ContextMenuSubTrigger
+                className="workspace-menu-item"
+                disabled={saving || !snapshot || dragging !== null}
+              >
+                <span>{t('组件尺寸', 'Widget size')}</span>
               </ContextMenuSubTrigger>
               <ContextMenuSubContent className="workspace-menu dropdown">
                 <ContextMenuRadioGroup
-                  value={selected.presetId}
+                  value={selected.sizeId}
                   onValueChange={(id) => {
-                    try {
-                      changePreset(selected.instanceId, id);
-                    } catch (error) {
-                      notice(error);
-                    }
+                    void changeSize(selected.instanceId, id).catch(notice);
                   }}
+                  disabled={saving || !snapshot || dragging !== null}
                 >
-                  {selectedDefinition.presets.map((preset) => (
+                  {selectedDefinition.sizes.map((size) => (
                     <ContextMenuRadioItem
                       className="workspace-menu-item workspace-menu-radio"
-                      key={preset.id}
-                      value={preset.id}
+                      key={size.id}
+                      value={size.id}
                       closeOnClick
                     >
-                      <span>{preset.title[language]}</span>
+                      <span>{formatWidgetSize(size)}</span>
                     </ContextMenuRadioItem>
                   ))}
                 </ContextMenuRadioGroup>
               </ContextMenuSubContent>
             </ContextMenuSub>
           )}
+          {selected &&
+            menu(
+              t('移除组件', 'Remove widget'),
+              <Trash2 size={16} />,
+              () => {
+                void remove(selected.instanceId).catch(notice);
+              },
+              dragging !== null,
+            )}
           <ContextMenuSeparator className="workspace-menu-separator" />
           {menu(t('设置', 'Settings'), <Settings size={16} />, onSettings)}
           {menu(
@@ -534,19 +654,8 @@ export function WorkbenchGrid({ onSettings }: { onSettings: () => void }) {
             },
             !defaultSidebar,
           )}
-          {editing &&
-            menu(t('取消编辑', 'Cancel editing'), <Minus size={16} />, () => {
-              cancelDrag();
-              setDraft(null);
-            })}
         </ContextMenuContent>
       </ContextMenu>
-      {editing && (
-        <button className="layout-done" onClick={finish} disabled={saving || !snapshot}>
-          <Check size={16} />
-          {saving ? t('保存中…', 'Saving…') : t('完成', 'Done')}
-        </button>
-      )}
       <p className="sr-only" aria-live="polite">
         {announcement}
       </p>
@@ -558,23 +667,30 @@ export function WorkbenchGrid({ onSettings }: { onSettings: () => void }) {
         }}
         state={state}
         disabled={saving || !snapshot || dragging !== null}
-        onAdd={(type, preset) => {
-          try {
-            add(type, preset);
-          } catch (error) {
-            notice(error);
-          }
+        onAdd={(type, size) => {
+          void add(type, size).catch(notice);
         }}
         onDragStart={startGalleryDrag}
         onDragEnd={() => {
           galleryDrag.current = null;
         }}
       />
-      {settingsInstance && (
+      {settingsDialog && settingsInstance && (
         <WidgetSettingsDialog
-          key={settingsInstance.instanceId}
+          key={settingsDialog.sequence}
           instance={settingsInstance}
-          close={() => setSettingsId(null)}
+          open={settingsDialog.open}
+          onOpenChange={(open) =>
+            setSettingsDialog((current) =>
+              current?.sequence === settingsDialog.sequence ? { ...current, open } : current,
+            )
+          }
+          onOpenChangeComplete={(open) => {
+            if (!open)
+              setSettingsDialog((current) =>
+                current?.sequence === settingsDialog.sequence && !current.open ? null : current,
+              );
+          }}
         />
       )}
     </>

@@ -1,6 +1,6 @@
 # Tabvo 隐私声明 · P0
 
-适用版本：Tabvo 0.1.0 / P0。更新日期：2026-12-01。
+适用版本：Tabvo 0.1.0 / P0。更新日期：2026-12-04。
 
 Tabvo 是浏览器扩展，以侧边栏管理收藏网页，并在新标签页提供本机工作台。当前版本无需账号，不含广告、遥测、使用情况统计、厂商服务器或云同步。
 
@@ -9,7 +9,12 @@ Tabvo 是浏览器扩展，以侧边栏管理收藏网页，并在新标签页�
 | 用户操作 / 数据                 | 用途                                                                    | 保存位置与保留                                                            |
 | ------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | 创建 Space、收藏及文件夹        | 组织和打开用户主动收藏的网页                                            | 本浏览器配置文件的加密 IndexedDB，直到用户删除                            |
-| 编辑已保存的便笺                | 保存标题、纯文本正文及可恢复历史                                        | 同一加密库；历史最多 20 版，超出移除最旧版本；删除便笺时一并删除历史      |
+| 编辑已保存的便笺                | 保存标题、富文本正文、内嵌图片及可恢复历史                              | 同一加密库；历史最多 20 版，超出移除最旧版本；删除便笺时一并删除历史      |
+| 创建清单和待办                  | 保存任务标题、备注、截止日和完成状态                                    | 同一加密库；删除清单同时删除其任务，移除组件不删除任务                    |
+| 创建本地日历和事件              | 保存标题、备注、起止日期或 UTC 时刻、时区与日历颜色                     | 同一加密库；删除日历同时删除其事件，移除组件不删除日程                    |
+| 使用计算器和单位转换            | 在本地计算算式和固定单位换算                                            | 输入与结果仅留当前页面，不保存计算历史；仅组件偏好进入加密配置            |
+| 使用本地文本工具                | 本地处理 JSON、URL 组件、UTF-8 Base64、UUID 和逐行文本比较              | 输入、输出及导入文件仅留页面内存，不进入配置、路由、日志或服务器          |
+| 使用专注计时器或倒数日          | 保存实例的时长、计时状态、目标日期和时区                                | 同一加密库的实例配置；不逐秒记录，不添加后台通知或联网                    |
 | 选择语言、Space、引擎或网格布局 | 重建本机界面状态                                                        | 同一加密库；仅在当前浏览器配置文件中使用                                  |
 | 点击扩展工具栏按钮              | 仅打开或隐藏侧边栏                                                      | 不写入收藏或便笺                                                          |
 | 点击侧栏收藏按钮                | 按需申请可选 `tabs`，读取当前标签的 URL 和标题，自动填入收藏表单        | 表单在内存中；只有确认保存后才写入加密库                                  |
@@ -20,32 +25,46 @@ Tabvo 是浏览器扩展，以侧边栏管理收藏网页，并在新标签页�
 
 新便笺首页仅保留当前页面中的未保存草稿，打开、输入和失焦都不创建便笺记录；首次显式保存后才写入加密库。
 
+待办的完整新增表单在保存前只留于页面内存；卡片中的快速录入在用户提交时创建任务。任务正文不进入侧栏路由或临时会话参数，侧栏只读取标题、状态、日期等列表字段。专注计时器允许多个实例独立运行；页面关闭后不发送提醒，重新打开后按保存的截止时间计算剩余时长。倒数日按所选时区计算日历天数，不读取外部日历。
+
+本地日程不接入系统或在线日历账号，不请求日历网站、提醒或通知权限。全天事件的结束日期不包含在日程中，定时事件保存为 UTC 时刻并保留显示时区。事件完整表单仅在保存时创建记录，侧栏只投影当前来源范围的标题、时间等列表字段，不传事件备注。
+
+文本工具只读取用户选择的本地 UTF-8 文本文件，单次最多 256 KiB；不会上传文件或自动保存片段。离开工具页面后，页面内的输入可能丢失。点击复制才请求写入剪贴板，拒绝时显示失败；不读取剪贴板。URL 编解码不会打开网址，单位转换不提供实时汇率。以上工具不新增联网行为。
+
 Tabvo 不读取浏览历史，不建立实时标签列表，也不被动记录浏览路径。收藏自动填入在每次点击星标时重新读取当前标签，不维护活动标签缓存。原生浏览器 tab ID 不进入业务数据库、同步或备份；仅 Tabvo 自有工作台页面的 tab ID 可在内存型 `storage.session` 中临时登记，以便复用该页面，不持续扫描或缓存其他实时标签。
 
-业务库名为 `tabvo-vault`，采用 Web Crypto AES-256-GCM 加密后写入 IndexedDB。每条记录使用独立随机 IV 与认证附加数据；设备密钥为不可导出的 `CryptoKey`，保存在同一浏览器配置文件内。信封的类型、随机 ID、Space 关联、数量和长度等元数据不加密。具体结构及限额见 [本地存储说明](STORAGE.md)。Web Crypto 的密钥导出限制与 AES-GCM 参数分别见 [MDN CryptoKey.extractable](https://developer.mozilla.org/en-US/docs/Web/API/CryptoKey/extractable)、[MDN AesGcmParams](https://developer.mozilla.org/en-US/docs/Web/API/AesGcmParams)。
+业务库名为 `tabvo-vault`，采用 Web Crypto AES-256-GCM 加密后写入 IndexedDB。每条记录使用独立随机 IV 与认证附加数据；设备密钥为不可导出的 `CryptoKey`，保存在同一 IndexedDB 库的 `keys` 对象仓库内。信封的类型、随机 ID、Space 关联、数量和长度等元数据不加密。具体结构及限额见 [本地存储说明](STORAGE.md)。Web Crypto 的密钥导出限制与 AES-GCM 参数分别见 [MDN CryptoKey.extractable](https://developer.mozilla.org/en-US/docs/Web/API/CryptoKey/extractable)、[MDN AesGcmParams](https://developer.mozilla.org/en-US/docs/Web/API/AesGcmParams)。
 
 ## 当前权限与用途
 
-以下以 P0 构建 manifest 为准，设置中的“隐私自查”可实时查看当前已授予权限和站点访问范围。
+以下以 P0 构建 manifest 为准。“设置 → 隐私”先说明本地数据与联网行为，再展示可选的标签页信息授权和网站访问范围；“全部权限”折叠显示浏览器返回的已授予权限，每项使用友好名称、技术标识和一句用途说明。
 
-| 权限        | Chrome / Edge | Firefox | 用途                                                         |
-| ----------- | ------------- | ------- | ------------------------------------------------------------ |
-| `storage`   | 必需          | 必需    | 侧栏/自有工作台临时路由；业务主副本使用IndexedDB             |
-| `activeTab` | 必需          | 必需    | 工具栏动作临时授权后，侧栏收藏按钮按需读取当前页标题和 URL   |
-| `search`    | 必需          | 必需    | 跟随浏览器默认搜索；明确选择其他引擎时使用正常网页导航       |
-| `sidePanel` | 必需          | 不声明  | 提供浏览器原生侧边栏；Firefox 通过 `sidebar_action` 提供侧栏 |
-| `favicon`   | 必需          | 不声明  | 从 Chromium 的扩展来源端点读取收藏网站图标                   |
-| `tabs`      | 可选          | 可选    | 收藏自动填入时按需申请，用于读取当前标签 URL 和标题          |
+| 名称       | 技术标识    | Chrome / Edge | Firefox | 用途                                                          |
+| ---------- | ----------- | ------------- | ------- | ------------------------------------------------------------- |
+| 页面联动   | `storage`   | 必需          | 必需    | 临时保存侧栏与工作台的页面状态；业务主副本使用 IndexedDB      |
+| 当前网页   | `activeTab` | 必需          | 必需    | 点击扩展后临时读取当前网页的标题和地址                        |
+| 浏览器搜索 | `search`    | 必需          | 必需    | 使用浏览器默认搜索服务；明确选择其他引擎时使用正常网页导航    |
+| 侧边栏     | `sidePanel` | 必需          | 不声明  | 在浏览器侧边栏中显示收藏和便笺；Firefox 使用 `sidebar_action` |
+| 网站图标   | `favicon`   | 必需          | 不声明  | 通过 Chromium 提供的扩展来源端点显示收藏网站图标              |
+| 标签页信息 | `tabs`      | 可选          | 可选    | 收藏时自动填入当前网页的标题和地址；未授权仍可手动填写        |
+
+页面使用 `permissions.getAll()` 读取浏览器当前授予的权限和网站范围。这是权限信息展示，不是安全审计、联网记录或安全评分；读取失败时不能据此判断“没有权限”。`activeTab` 出现在列表中，仅代表扩展可以在用户操作后取得临时访问能力，不证明当前网页已经授权。接口语义见 [Chrome permissions.getAll](https://developer.chrome.com/docs/extensions/reference/api/permissions#method-getAll)。
 
 `activeTab` 是用户动作触发的临时授权；`tabs` 允许访问标签的敏感属性，不是读取历史数据库的 `history` 权限。收藏自动填入时按需申请可选 `tabs`；已授权时不会重复弹出授权提示。拒绝收藏读取授权后仍会尝试已有的 `activeTab` 临时授权，无法读取时可手动填写。每次操作以浏览器当前授权为准，不缓存授权结果或活动标签信息。授权可以在浏览器扩展管理界面撤销。[Chrome activeTab](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab)、[Chrome tabs 权限说明](https://developer.chrome.com/docs/extensions/reference/api/tabs)、[Chrome permissions.request](https://developer.chrome.com/docs/extensions/reference/api/permissions#method-request)、[MDN permissions.request](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/permissions/request)
 
-当前没有必需或可选的站点主机权限，没有 `<all_urls>` 授权，也没有网页内容脚本。P0 不申请 `history`、`bookmarks`、`identity`、`sessions`、`notifications`、`unlimitedStorage`、`scripting` 或 `alarms`。品牌图标和网站占位图随扩展打包；正文使用系统字体回退，不请求远程字体。
+当前没有必需或可选的站点主机权限，没有 `<all_urls>` 授权，也没有网页内容脚本。网站范围为空表示未申请长期访问网站内容，不代表不能读取经授权的标签页标题和地址，也不代表浏览器不会联网。`tabs` 授予的标签页信息能力不限于当前标签；Tabvo 当前仅在收藏自动填入时读取当前网页信息。P0 不申请 `history`、`bookmarks`、`identity`、`sessions`、`notifications`、`unlimitedStorage`、`scripting` 或 `alarms`。品牌图标和网站占位图随扩展打包；正文使用系统字体回退，不请求远程字体。
 
 Chrome / Edge 的收藏网站图标只通过 `runtime.getURL('/_favicon/')` 构造扩展自身来源的地址，传入收藏网址和图标尺寸，不直接请求网站或第三方图标服务，也不申请浏览历史权限。Firefox 不使用此 Chromium 端点，直接显示包内统一 PNG 占位图；读取失败也回退到该占位图。端点与 `favicon` 权限依据：[Chrome 网站图标文档](https://developer.chrome.com/docs/extensions/how-to/ui/favicons)。
 
+隐私页采用简短、具体的用途说明，将相关内容分组并按需展开技术细节，参考 Apple 的 [Writing](https://developer.apple.com/design/human-interface-guidelines/writing)、[Layout](https://developer.apple.com/design/human-interface-guidelines/layout) 和 [Privacy](https://developer.apple.com/design/human-interface-guidelines/privacy) 指南；项目内的呈现约定见 [UI 开发标准](UI-DEVELOPMENT.md)。这些设计依据不构成安全认证。
+
 ## 已知联网场景
 
-当前版本的扩展 UI 和后台没有远程 `fetch()`，不抓取页面、RSS 或贡献数据。扩展页面脚本只从包内加载；当前生产 CSP 的 `connect-src` 限定自身来源。
+待办的步骤、重要标记和“我的一天”日期，以及日历和日程正文，随对应业务记录在本机加密保存。侧栏联动只传来源、选中条目及日期范围等小型标识，不传编辑正文。计算器完成的运算和主动记录的换算，暂存在扩展的 `storage.session` 会话内存，每来源范围最多 30 条、合计 100 条，供工作台与侧栏历史共享；可主动清空，不进入长期加密库或上传。Chrome 在扩展重载或浏览器重启时清空该会话存储，见 [Chrome session storage](https://developer.chrome.com/docs/extensions/reference/api/storage#property-session)。文本工具的输入和结果只留当前页面内存，切换工具暂存各自输入，关闭页面后不恢复；只有用户明确选择文件时才读取该文件，不扫描目录。
+
+当前版本不向 Tabvo 自有服务器上传收藏、便笺或设置。扩展 UI 和后台没有远程 `fetch()`，不抓取页面、RSS 或贡献数据。扩展页面脚本只从包内加载；当前生产 CSP 的 `connect-src` 限定自身来源。这不表示打开外部网页、提交搜索或显示外链图片时不会联网。
+
+便笺编辑器 Folio 随扩展本地打包，不接入云端协作、评论或图片托管服务。选择本地 PNG、JPEG、WebP 或 GIF 图片时，图片转为内嵌数据，与正文一起加密保存，不上传服务器；每张图片不超过 192 KiB，正文仍受下述便笺容量限制。插入外部图片地址时，编辑和阅读页面会通过浏览器直接向图片来源发起请求，该网站可能接收 IP 地址、浏览器信息和按浏览器策略附带的 Cookie；便笺中的链接和书签在点击后导航至对应网站。`connect-src` 不限制这些 `<img>` 图片请求，不能将其描述为完全离线。不要在外部图片 URL 中填写敏感内容。
 
 以下操作会由浏览器发起正常网页导航：
 
@@ -60,7 +79,9 @@ Chrome / Edge 的收藏网站图标只通过 `runtime.getURL('/_favicon/')` 构�
 
 Tabvo 没有按时间自动删除业务记录。便笺历史按每篇最多 20 版保留，并受 768 KiB 单版、4 MiB 单篇含历史、16 MiB 全部便笺含历史限制。字节额度不足时明确拒绝新写入，不截断正文。
 
-可以在界面中删除收藏和便笺。删除便笺会删除其历史；删除文件夹会先移出其中收藏；删除 Space 时默认迁移收藏，也可明确选择删除其中收藏。清除整个扩展来源的数据或浏览器配置文件会失去本机数据和密钥；卸载扩展也可能移除其本机存储，应视为可能不可逆的数据丢失操作。
+可以在界面中删除收藏和便笺。删除便笺会删除其历史；删除文件夹会先移出其中收藏；删除 Space 时默认迁移收藏，也可明确选择删除其中收藏。数据随当前浏览器配置文件保存；清除整个扩展来源的数据或配置文件会失去本机数据和密钥。卸载扩展也可能移除其本机存储，移除前应另行保存重要内容。
+
+卸载后的存储清理由浏览器及其配置决定，不能据此承诺“清除全部数据”或安全擦除。例如，Firefox 的开发偏好可以保留卸载扩展的本地存储，见 [MDN storage.local](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/storage/local)。Chrome 对 [storage.local](https://developer.chrome.com/docs/extensions/reference/api/storage#storage_areas) 的卸载清除说明也不能直接当作当前 IndexedDB 主库在所有环境中的清理保证。卸载不会替用户删除搜索服务或已访问网站处理的数据。
 
 临时侧栏路由的接收有效期为 15 秒；自有工作台页面登记的检索有效期为 30 分钟。消费或页面、标签、窗口退出时按对应类型尝试清理。这些有效期不是定时安全擦除保证；过期元数据可能在浏览器会话内保留，但不会被当作有效路由。两类记录都不含便笺正文或收藏列表。[Chrome storage.session](https://developer.chrome.com/docs/extensions/reference/api/storage#property-session)
 

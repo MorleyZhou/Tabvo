@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { WidgetInstance } from '../src/widget-system/contract';
 import {
   notesConfig,
+  notesSizes,
   parseNotesConfig,
   resolveNotesSidebarSource,
   selectNotes,
@@ -12,7 +13,7 @@ const note = (id: string, updatedAt: number) => ({ id, title: id, body: id, upda
 const instance = (instanceId: string, noteIds: string[]): WidgetInstance<NotesConfig> => ({
   instanceId,
   componentType: 'notes',
-  presetId: 'list-2x1',
+  sizeId: '2x1',
   configVersion: 1,
   revision: 0,
   config: { noteIds },
@@ -70,6 +71,15 @@ describe('notes instance configuration', () => {
 });
 
 describe('notes sidebar source isolation', () => {
+  it('keeps a compact source bound to its existing selected notes', () => {
+    expect(notesSizes.find((size) => size.id === 'compact')).toMatchObject({ columns: 1, rows: 1 });
+    const source = { ...instance('compact-notes', ['one']), sizeId: 'compact' };
+    expect(resolveNotesSidebarSource(route(source.instanceId), [source])).toEqual({
+      status: 'bound',
+      sourceInstanceId: source.instanceId,
+      config: { noteIds: ['one'] },
+    });
+  });
   it('opens the global list only when no widget route is supplied', () => {
     expect(resolveNotesSidebarSource({}, undefined)).toEqual({
       status: 'global',
@@ -111,7 +121,7 @@ describe('notes sidebar source isolation', () => {
 
   it.each([
     { ...instance('source', []), configVersion: 2 },
-    { ...instance('source', []), presetId: 'unknown-preset' },
+    { ...instance('source', []), sizeId: 'unknown-size' },
     { ...instance('source', []), config: { noteIds: 'broken' } },
   ])('rejects unavailable source configuration', (source) => {
     expect(resolveNotesSidebarSource(route('source'), [source])).toEqual({

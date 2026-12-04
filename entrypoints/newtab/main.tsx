@@ -17,11 +17,11 @@ function Newtab() {
   const t = useT();
   const route = useWorkspaceRoute();
   const documentRoute = route.kind === 'component' || route.kind === 'new-component';
-  const [settings, setSettings] = useState(false);
+  const [settings, setSettings] = useState<'unmounted' | 'open' | 'closing'>('unmounted');
   useEffect(() => registerWorkspacePage(), []);
   useEffect(() => registerWorkspaceSidebarLinks(window, componentRegistry, notice), []);
   useEffect(() => {
-    if (route.kind === 'settings') setSettings(true);
+    if (route.kind === 'settings') setSettings('open');
   }, [route.kind]);
   useEffect(() => {
     document.documentElement.lang = snapshot?.settings.language ?? 'zh-CN';
@@ -31,7 +31,7 @@ function Newtab() {
       {documentRoute ? (
         <ComponentDocumentHost route={route} />
       ) : (
-        <WorkbenchGrid onSettings={() => setSettings(true)} />
+        <WorkbenchGrid onSettings={() => setSettings('open')} />
       )}
       {error && (
         <div className="workbench-error" role="alert">
@@ -39,12 +39,15 @@ function Newtab() {
         </div>
       )}
       <Suspense fallback={null}>
-        {settings && (
+        {settings !== 'unmounted' && (
           <Settings
-            open
+            open={settings === 'open'}
             onOpenChange={(open) => {
-              setSettings(open);
+              setSettings(open ? 'open' : 'closing');
               if (!open && route.kind === 'settings') navigateWorkspace({ kind: 'home' }, true);
+            }}
+            onOpenChangeComplete={(open) => {
+              if (!open) setSettings((current) => (current === 'closing' ? 'unmounted' : current));
             }}
           />
         )}

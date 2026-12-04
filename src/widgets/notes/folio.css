@@ -1,0 +1,103 @@
+/* Keep the editor, reader, and Folio's portal UI on the same system-aware palette. */
+:root {
+  --folio-color-bg: var(--card);
+  --folio-color-surface: var(--paper);
+  --folio-color-text: var(--ink);
+  --folio-color-muted: var(--muted-foreground);
+  --folio-color-subtle: var(--muted-foreground);
+  --folio-color-border: var(--border);
+  --folio-color-hover: var(--surface-hover);
+  --folio-color-selected: color-mix(in srgb, var(--primary) 18%, var(--card));
+  --folio-color-accent: var(--primary);
+  --folio-color-callout-bg: var(--paper);
+  --folio-color-callout-border: var(--border);
+  /* Folio's media dialogs and action buttons use a second, shorter token set. */
+  --folio-surface: var(--card);
+  --folio-text: var(--ink);
+  --folio-border: var(--border);
+  --folio-hover: var(--surface-hover);
+  --folio-accent: var(--primary);
+  --folio-error: var(--destructive);
+  --folio-font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --folio-shadow-menu: 0 8px 24px var(--shadow-color);
+  --folio-shadow-focus: 0 0 0 2px color-mix(in srgb, var(--primary) 35%, transparent);
+}
+
+.note-folio-surface {
+  min-width: 0;
+  min-height: 248px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.note-folio-surface .folio-editor__content {
+  min-height: 248px;
+}
+.note-folio-surface .folio-reader {
+  min-height: 248px;
+}
+.note-folio-surface .folio-editor,
+.note-folio-surface .folio-reader {
+  font-size: 16px;
+  line-height: 1.8;
+}
+.note-folio-surface .folio-editor-actions {
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+/* Tailwind's reset removes list markers; restore them for actual document lists. */
+.note-folio-surface :is(.ProseMirror, .folio-reader) ul:not([data-type='taskList']) {
+  list-style-type: disc;
+}
+.note-folio-surface :is(.ProseMirror, .folio-reader) ol {
+  list-style-type: decimal;
+}
+.note-folio-surface .folio-reader .folio-reader__toc :is(ul, ol) {
+  list-style-type: none;
+}
+.folio-dialog-backdrop {
+  background: var(--overlay);
+}
+.folio-dialog {
+  box-shadow: 0 12px 48px var(--shadow-color);
+}
+:is(.folio-editor-actions, .folio-dialog, .folio-bubble-toolbar, .folio-editor__bubble-toolbar)
+  button,
+.folio-slash-menu__item {
+  transition:
+    background-color var(--motion-duration-fast) var(--motion-ease-standard),
+    color var(--motion-duration-fast) var(--motion-ease-standard),
+    border-color var(--motion-duration-fast) var(--motion-ease-standard);
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.folio-editor-actions, .folio-dialog, .folio-bubble-toolbar, .folio-editor__bubble-toolbar)
+    button,
+  .folio-slash-menu__item {
+    transition: none;
+  }
+}
+.note-content-empty,
+.note-content-error {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.8;
+}
+.note-content-empty {
+  color: var(--muted-foreground);
+}
+.note-content-error {
+  color: var(--destructive);
+}
+.note-folio-surface > .note-content-error:last-child:not(:first-child) {
+  margin-top: 12px;
+}
+.note-folio-surface :is(.folio-editor, .folio-reader) img {
+  max-width: 100%;
+  height: auto;
+}
+@media (max-width: 620px) {
+  .note-folio-surface,
+  .note-folio-surface .folio-editor__content,
+  .note-folio-surface .folio-reader {
+    min-height: 200px;
+  }
+}

@@ -1,6 +1,6 @@
 import { Button } from '../../src/components/ui/button';
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Settings as SettingsIcon, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Settings as SettingsIcon } from 'lucide-react';
 import { renderApp } from '../../src/ui/bootstrap';
 import { useTabvo, useT, notice, act } from '../../src/ui/store';
 import { SidebarController, type SidebarEntry } from '../../src/host/controller';
@@ -14,6 +14,7 @@ import { useComponents } from '../../src/widget-system/react';
 import { subscribeSidebarRequests, subscribeSidebarResets } from '../../src/platform/browser';
 import { openWorkspace } from '../../src/platform/workspace';
 import { SidebarLinkGate } from '../../src/platform/workspace-link';
+import { returnLinkedWorkspace } from '../../src/platform/workspace-return';
 import type { ViewContext, ViewParams } from '../../src/host/types';
 
 interface SidebarActions {
@@ -126,7 +127,9 @@ function Sidebar() {
       open,
       reset,
       back() {
-        if (linkGate.linked) return reset();
+        const target = linkGate.target;
+        if (target)
+          return Promise.all([reset(), returnLinkedWorkspace(target)]).then(() => undefined);
         linkGate.detach();
         const sequence = ++restart;
         desired = null;
@@ -203,19 +206,6 @@ function Sidebar() {
       data-view={!unavailable ? current?.id : undefined}
       style={{ '--space-color': space?.color ?? '#FF6A4D' } as React.CSSProperties}
     >
-      {!minimal && (
-        <header className="sidebar-brand">
-          <picture>
-            <source
-              media="(prefers-color-scheme: dark)"
-              srcSet="/brand/tabvo-symbol-reversed.svg"
-            />
-            <img src="/brand/tabvo-symbol.svg" width="29" height="29" alt="" />
-          </picture>
-          <span>Tabvo</span>
-          <span className="local-badge">{t('本机', 'LOCAL')}</span>
-        </header>
-      )}
       {!minimal && currentId && (
         <div className="view-heading">
           <Button
@@ -224,7 +214,7 @@ function Sidebar() {
             className="icon-button"
             aria-label={t('返回收藏', 'Back to favorites')}
             title={t('返回收藏', 'Back to favorites')}
-            onClick={() => void actions.current?.back()}
+            onClick={() => act(actions.current?.back() ?? Promise.resolve())}
             disabled={!entries.length}
           >
             <ArrowLeft size={18} />
@@ -290,10 +280,6 @@ function Sidebar() {
       </div>
       {!minimal && (
         <footer className="sidebar-footer">
-          <span>
-            <ShieldCheck size={14} />
-            {t('只在你的设备上', 'On your device')}
-          </span>
           <Button
             variant="ghost"
             size="icon-sm"

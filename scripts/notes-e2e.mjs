@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
-// The draft-entry assertions below follow the current explicit-save model.
-// This source adaptation has not been run against a browser in this change;
-// earlier e2e.json files are historical, not acceptance of this flow.
-// Card entry now automatically links the native sidebar. This script checks
-// draft/persistence only; it does not attach to or validate the native panel,
-// its selected list, or independent sidebar Back behavior.
+// Historical draft/persistence scaffold. Its new-note and return buttons were
+// removed; returning now belongs to the native sidebar and requires a rewrite.
+// Preserve the scenarios without treating old results as current acceptance.
+throw new Error(
+  'Notes e2e flow requires a rewrite for sidebar-driven return navigation. No browser was started. See docs/P0-ACCEPTANCE.md.',
+);
 
 await mkdir('test-results/notes', { recursive: true });
 const extension = resolve('.output/chrome-mv3');

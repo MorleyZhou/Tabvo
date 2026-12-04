@@ -1,7 +1,7 @@
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
 import { useEffect, useState } from 'react';
-import { Notebook, ArrowUpRight } from 'lucide-react';
+import { Notebook, Plus } from 'lucide-react';
 import { createReactView, type ViewProps } from '../../host/react-view';
 import { useTabvo, useT, act } from '../../ui/store';
 import { notesMeta } from './meta';
@@ -16,7 +16,7 @@ import {
   type NotesSidebarSource,
 } from './config';
 import type { NotesListItem } from './projection';
-import { openWorkspaceNote } from './navigation';
+import { openWorkspaceNote, openWorkspaceNoteDraft } from './navigation';
 import { readWorkspaceSidebarCommand } from '../../platform/workspace-link';
 import type { WidgetDocumentSidebarLink } from '../../widget-system/contract';
 import './sidebar.css';
@@ -62,21 +62,28 @@ function Notes({ params }: ViewProps) {
   const requestedId = source.status === 'bound' ? (source.selectedItemId ?? null) : null;
   const command = readWorkspaceSidebarCommand(params);
   const selectedRequest = requestedId ?? command?.selectedItemId ?? null;
-  function openNote(itemId?: string) {
-    const link: WidgetDocumentSidebarLink | undefined =
-      command || source.status === 'bound'
-        ? {
-            token: command?.token ?? crypto.randomUUID(),
-            ...(source.status === 'bound' ? { sourceInstanceId: source.sourceInstanceId } : {}),
-          }
-        : undefined;
-    return openWorkspaceNote(itemId, link);
+  const draftToken = command?.selectedItemId === undefined ? command?.token : undefined;
+  function documentLink(): WidgetDocumentSidebarLink | undefined {
+    return command || source.status === 'bound'
+      ? {
+          token: command?.token ?? crypto.randomUUID(),
+          ...(source.status === 'bound' ? { sourceInstanceId: source.sourceInstanceId } : {}),
+        }
+      : undefined;
+  }
+  function openNote(itemId: string) {
+    return openWorkspaceNote(itemId, documentLink());
   }
   const selectionAllowed = projected.some((note) => note.id === selectedId);
   useEffect(() => {
     setQuery('');
+  }, [sourceKey]);
+  useEffect(() => {
+    if (draftToken) setQuery('');
+  }, [draftToken]);
+  useEffect(() => {
     setSelectedId(selectedRequest);
-  }, [sourceKey, selectedRequest]);
+  }, [sourceKey, selectedRequest, command?.token]);
   useEffect(() => {
     if (projection.status === 'ready' && selectedId && !selectionAllowed) setSelectedId(null);
   }, [projection.status, selectedId, selectionAllowed]);
@@ -99,28 +106,24 @@ function Notes({ params }: ViewProps) {
   const notes = projected.filter((note) => note.title.toLowerCase().includes(query.toLowerCase()));
   return (
     <div className="notes-view notes-sidebar">
-      <div className="section-line">
-        <span className="muted">
-          {source.status === 'bound' ? t('组件便笺', 'Widget notes') : t('全部便笺', 'All notes')}{' '}
-          <small>{projected.length}</small>
-        </span>
+      <div className="notes-sidebar-toolbar">
+        <Input
+          className="notes-search"
+          aria-label={t('搜索便笺', 'Search notes')}
+          placeholder={t('搜索便笺标题', 'Search note titles')}
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
         <Button
           variant="ghost"
-          size="sm"
-          aria-label={t('联动工作台', 'Link workspace')}
-          title={t('打开便笺工作台', 'Open the notes workspace')}
-          onClick={() => act(openNote())}
+          size="icon"
+          aria-label={t('新增便笺', 'New note')}
+          title={t('新增便笺', 'New note')}
+          onClick={() => act(openWorkspaceNoteDraft(documentLink()))}
         >
-          {t('联动工作台', 'Link workspace')}
+          <Plus size={16} />
         </Button>
       </div>
-      <Input
-        className="notes-search"
-        aria-label={t('搜索便笺', 'Search notes')}
-        placeholder={t('搜索便笺标题', 'Search note titles')}
-        value={query}
-        onChange={(event) => setQuery(event.target.value)}
-      />
       <div className="note-list">
         {notes.map((note) => (
           <div
@@ -137,7 +140,6 @@ function Notes({ params }: ViewProps) {
               }
               aria-current={selectionAllowed && note.id === selectedId ? 'page' : undefined}
             >
-              <Notebook size={16} />
               <span className="sidebar-note-label">
                 <strong>{note.title}</strong>
                 <small>
@@ -155,7 +157,6 @@ function Notes({ params }: ViewProps) {
                   </time>
                 </small>
               </span>
-              <ArrowUpRight size={13} className="open-indicator" />
             </button>
           </div>
         ))}

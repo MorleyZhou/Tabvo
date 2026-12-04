@@ -53,7 +53,7 @@ function newInstance(
   return {
     instanceId,
     componentType: definition.type,
-    presetId: definition.defaultPresetId,
+    sizeId: definition.defaultSizeId,
     configVersion: definition.config.version,
     revision: 0,
     config: definition.config.parse(config),
@@ -67,13 +67,13 @@ function freePlacement(
   x: number,
   y: number,
 ): WidgetPlacement {
-  const preset = definition.presets.find((value) => value.id === definition.defaultPresetId)!;
+  const size = definition.sizes.find((value) => value.id === definition.defaultSizeId)!;
   const layout = addWidget(state.layout, {
     instanceId,
     x,
     y,
-    width: preset.columns,
-    height: preset.rows,
+    width: size.columns,
+    height: size.rows,
   });
   expect(layout).not.toBeNull();
   return layout!.find((value) => value.instanceId === instanceId)!;
@@ -97,9 +97,9 @@ describe('real widget catalog, encrypted repository and host helpers', () => {
       'notes',
     ]);
     expect(state.layout).toEqual([
-      { instanceId: 'default-clock', x: 2, y: 0, width: 3, height: 1 },
-      { instanceId: 'default-search', x: 2, y: 1, width: 3, height: 1 },
-      { instanceId: 'default-notes', x: 5, y: 1, width: 2, height: 1 },
+      { instanceId: 'default-clock', x: 4, y: 0, width: 6, height: 2 },
+      { instanceId: 'default-search', x: 4, y: 2, width: 6, height: 2 },
+      { instanceId: 'default-notes', x: 10, y: 2, width: 4, height: 2 },
     ]);
     expect(state.instances.every((value) => registry.resolve(value).status === 'ready')).toBe(true);
 
@@ -107,7 +107,7 @@ describe('real widget catalog, encrypted repository and host helpers', () => {
     expect(await readWorkbench(createRepository(createRegistry(), name))).toEqual(state);
   });
 
-  it('isolates clock configs, commits both wide preset dimensions atomically and enforces single search', async () => {
+  it('isolates clock configs, commits both declared size dimensions atomically and enforces single search', async () => {
     const registry = createRegistry();
     const name = `tabvo-live-widgets-${crypto.randomUUID()}`;
     const repository = createRepository(registry, name);
@@ -133,36 +133,36 @@ describe('real widget catalog, encrypted repository and host helpers', () => {
       config: { timeZone: 'Europe/London', hourCycle: 'h23', label: 'London' },
     });
 
-    // A preset ID without its matching occupied cells must not partially persist.
+    // A size ID without its matching occupied cells must not partially persist.
     await expect(
-      repository.changeWidgetPreset(
+      repository.changeWidgetSize(
         secondClock.instanceId,
-        'detail-4x1',
+        '4x1',
         placement(beforeResize, secondClock.instanceId),
         updated.revision,
       ),
     ).rejects.toThrow(/尺寸/);
     expect(await readWorkbench(repository)).toEqual(beforeResize);
 
-    for (const preset of [...clockDefinition.presets].reverse()) {
+    for (const size of [...clockDefinition.sizes].reverse()) {
       const before = await readWorkbench(repository);
-      const layout = resizeWidget(before.layout, secondClock.instanceId, preset);
+      const layout = resizeWidget(before.layout, secondClock.instanceId, size);
       expect(layout).not.toBeNull();
       const cells = layout!.find((value) => value.instanceId === secondClock.instanceId)!;
-      await repository.changeWidgetPreset(
+      await repository.changeWidgetSize(
         secondClock.instanceId,
-        preset.id,
+        size.id,
         cells,
         instance(before, secondClock.instanceId).revision,
       );
       const after = await readWorkbench(repository);
       expect(instance(after, secondClock.instanceId)).toMatchObject({
-        presetId: preset.id,
+        sizeId: size.id,
         revision: instance(before, secondClock.instanceId).revision + 1,
         config: updated.config,
       });
       expect(placement(after, secondClock.instanceId)).toEqual(cells);
-      expect(cells).toMatchObject({ width: preset.columns, height: preset.rows });
+      expect(cells).toMatchObject({ width: size.columns, height: size.rows });
       expect(instance(after, 'default-clock')).toEqual(instance(initial, 'default-clock'));
     }
 
@@ -263,7 +263,7 @@ describe('real widget catalog, encrypted repository and host helpers', () => {
     const name = `tabvo-widget-conflict-${crypto.randomUUID()}`;
     const editor = createRepository(registry, name);
     const draft = await readWorkbench(editor);
-    const draftLayout = moveWidget(draft.layout, 'default-clock', 0, 3);
+    const draftLayout = moveWidget(draft.layout, 'default-clock', 0, 6);
     expect(draftLayout).not.toBeNull();
     const otherPage = createRepository(createRegistry(), name);
     await otherPage.updateWidgetConfig('default-search', { engine: 'duckduckgo' }, 0);

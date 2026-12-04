@@ -8,11 +8,12 @@ export interface WidgetText {
   readonly en: string;
 }
 
-export interface WidgetPreset {
-  /** Unique within a definition. Multiple presets may share a kind or geometry. */
+export type WidgetCatalogAccent =
+  'blue' | 'indigo' | 'violet' | 'pink' | 'orange' | 'yellow' | 'green' | 'teal' | 'slate';
+
+export interface WidgetSize {
+  /** Component-owned identifier; each columns × rows geometry is offered once. */
   readonly id: string;
-  readonly kind: 'small' | 'medium' | 'large' | 'wide';
-  readonly title: WidgetText;
   readonly columns: number;
   readonly rows: number;
 }
@@ -38,7 +39,7 @@ export interface WidgetConfigContract<C> {
 export interface WidgetInstance<C = unknown> {
   readonly instanceId: string;
   readonly componentType: string;
-  readonly presetId: string;
+  readonly sizeId: string;
   readonly configVersion: number;
   readonly revision: number;
   readonly config: WidgetConfigView<C>;
@@ -54,6 +55,8 @@ export interface WidgetPlacement {
 }
 
 export interface WorkbenchState {
+  /** Absent only on layouts saved before the home-screen grid was subdivided. */
+  readonly gridVersion?: 2;
   readonly revision: number;
   readonly instances: readonly WidgetInstance[];
   readonly layout: readonly WidgetPlacement[];
@@ -66,9 +69,10 @@ export interface WidgetJsonObject {
   readonly [key: string]: WidgetJsonValue;
 }
 
-/** Developer declaration; the projection supplies this instance's live list data. */
+/** Declare no panel, an interactive panel, or a list backed by a separate projection. */
 export type WidgetSidebarBinding =
   | { readonly mode: 'none' }
+  | { readonly mode: 'view'; readonly viewId: string }
   | {
       readonly mode: 'list';
       readonly viewId: string;
@@ -111,14 +115,15 @@ export interface WidgetSidebarProjection<
 
 export interface WidgetHostContext<C> {
   readonly language: 'zh-CN' | 'en';
+  /** True only during a live layout gesture; there is no separate edit mode. */
   readonly editing: boolean;
   readonly visibility: 'active' | 'suspended';
   /** Aborts instance reads/subscriptions on disposal, not accepted writes. */
   readonly signal: AbortSignal;
   /** Validated, revision-checked persistence; failures leave the previous config. */
   updateConfig(next: C): Promise<void>;
-  /** Atomically validate the preset and its grid placement before changing it. */
-  requestPreset(presetId: string): Promise<void>;
+  /** Validate placement and save the requested size immediately. */
+  requestSize(sizeId: string): Promise<void>;
   /** Call in a click handler; opens the declared view using this instance's ID. */
   openSidebar(options?: WidgetSidebarOpenOptions): Promise<void>;
   reportError(error: unknown): void;
@@ -126,7 +131,8 @@ export interface WidgetHostContext<C> {
 
 export interface WidgetViewProps<C> {
   readonly instance: WidgetInstance<C>;
-  readonly preset: WidgetPreset;
+  /** The component decides which business content this declared size renders. */
+  readonly size: WidgetSize;
   readonly ctx: WidgetHostContext<C>;
 }
 
@@ -138,7 +144,7 @@ export interface WidgetSettingsProps<C> {
 
 export interface WidgetPreviewProps<C> {
   readonly instance: WidgetInstance<C>;
-  readonly preset: WidgetPreset;
+  readonly size: WidgetSize;
   readonly language: 'zh-CN' | 'en';
 }
 
@@ -154,9 +160,15 @@ export interface WidgetDefinition<C = unknown> {
   readonly apiVersion: 1;
   readonly title: WidgetText;
   readonly icon: LucideIcon;
+  /** Optional discovery metadata; independent from widget content and configuration. */
+  readonly catalog?: {
+    readonly description: WidgetText;
+    readonly accent: WidgetCatalogAccent;
+  };
   readonly category: 'tools' | 'reading' | 'developer';
-  readonly presets: readonly [WidgetPreset, ...WidgetPreset[]];
-  readonly defaultPresetId: string;
+  /** Every widget provides 1×1; additional sizes and their contents belong to the widget. */
+  readonly sizes: readonly [WidgetSize, ...WidgetSize[]];
+  readonly defaultSizeId: string;
   readonly defaultPlacement?: { readonly x: number; readonly y: number };
   readonly multiplicity: WidgetMultiplicity;
   readonly sidebar: WidgetSidebarBinding;

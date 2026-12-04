@@ -61,6 +61,64 @@ describe('clock instance configuration', () => {
       ),
     ).toMatchObject({ time: '12:04:05', dayPeriod: 'PM' });
   });
+
+  it('keeps the configured zone identifiable even when the custom label names another city', () => {
+    const display = getClockDisplay(
+      new Date('2026-01-01T00:00:00Z'),
+      { timeZone: 'Asia/Tokyo', hourCycle: 'h23', label: '纽约' },
+      'zh-CN',
+    );
+    expect(display).toMatchObject({ zoneId: 'Asia/Tokyo', zoneLabel: '东京', zoneName: 'UTC+9' });
+  });
+
+  it('moves time, date and weekday across the date boundary independently for each zone', () => {
+    const instant = new Date('2026-01-01T02:00:00Z');
+    const config = { ...createClockConfig(), timeZone: 'Asia/Tokyo' };
+    expect(getClockDisplay(instant, config, 'en')).toMatchObject({
+      time: '11:00',
+      date: 'January 1',
+      weekday: 'Thursday',
+      zoneName: 'UTC+9',
+    });
+    expect(
+      getClockDisplay(instant, { ...config, timeZone: 'America/Los_Angeles' }, 'en'),
+    ).toMatchObject({
+      time: '18:00',
+      date: 'December 31',
+      weekday: 'Wednesday',
+      zoneName: 'UTC-8',
+    });
+  });
+
+  it('uses the actual offset on both sides of DST gaps and repeated wall-clock times', () => {
+    const config = { ...createClockConfig(), timeZone: 'America/New_York' };
+    expect(getClockDisplay(new Date('2026-03-08T06:59:00Z'), config, 'en')).toMatchObject({
+      time: '01:59',
+      zoneName: 'UTC-5',
+    });
+    expect(getClockDisplay(new Date('2026-03-08T07:00:00Z'), config, 'en')).toMatchObject({
+      time: '03:00',
+      zoneName: 'UTC-4',
+    });
+    expect(getClockDisplay(new Date('2026-11-01T05:30:00Z'), config, 'en')).toMatchObject({
+      time: '01:30',
+      zoneName: 'UTC-4',
+    });
+    expect(getClockDisplay(new Date('2026-11-01T06:30:00Z'), config, 'en')).toMatchObject({
+      time: '01:30',
+      zoneName: 'UTC-5',
+    });
+  });
+
+  it('preserves fractional UTC offsets instead of rounding to whole hours', () => {
+    expect(
+      getClockDisplay(
+        new Date('2026-01-01T00:00:00Z'),
+        { ...createClockConfig(), timeZone: 'Asia/Kathmandu' },
+        'en',
+      ),
+    ).toMatchObject({ time: '05:45', zoneName: 'UTC+5:45' });
+  });
 });
 
 describe('search instance configuration', () => {

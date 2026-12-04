@@ -14,8 +14,24 @@ import type {
   Settings,
   Snapshot,
   Space,
+  TodoList,
+  TodoTask,
+  NewTodoTask,
+  TodoTaskPatch,
+  Calendar,
+  CalendarEvent,
+  NewCalendarEvent,
+  CalendarEventPatch,
 } from './types';
+import {
+  CALENDAR_LIMITS,
+  calendarTitle,
+  parseCalendarEventInput,
+  assertCalendarEventPatch,
+} from './calendar';
+import { cleanTodoTitle, parseTodoDueDate, parseTodoTaskInput, TODO_LIMITS } from './todos';
 import type { WidgetInstance, WidgetPlacement, WorkbenchState } from '../widget-system/contract';
+import { GRID_COLUMNS, GRID_ROWS, GRID_VERSION } from '../widget-system/grid';
 
 export const LIMITS = Object.freeze({
   noteHistoryVersions: 20,
@@ -72,6 +88,10 @@ const emptySnapshot = (): Snapshot => ({
   navigation: [],
   notes: [],
   noteHistory: [],
+  todoLists: [],
+  todoTasks: [],
+  calendars: [],
+  calendarEvents: [],
   settings: { ...EMPTY_SETTINGS },
 });
 
@@ -209,10 +229,14 @@ function spaceColor(value: string): string {
   return value;
 }
 
-function validateWorkbenchState(value: unknown): WorkbenchState {
+function validateWorkbenchState(
+  value: unknown,
+  columns = GRID_COLUMNS,
+  rows = GRID_ROWS,
+): WorkbenchState {
   const invalid = () =>
     new DataError(
-      '工作台无效。实例与布局必须一一对应，使用整数网格、位于 7 × 5 范围内且互不重叠。',
+      `工作台无效。实例与布局必须一一对应，使用整数网格、位于 ${columns} × ${rows} 范围内且互不重叠。`,
       'WORKBENCH_LAYOUT',
     );
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid();
@@ -220,7 +244,11 @@ function validateWorkbenchState(value: unknown): WorkbenchState {
   if (!Number.isSafeInteger(rawState.revision) || (rawState.revision as number) < 0)
     throw invalid();
   if (!Array.isArray(rawState.instances) || !Array.isArray(rawState.layout)) throw invalid();
-  if (rawState.instances.length > 35 || rawState.instances.length !== rawState.layout.length)
+  if (
+    (rawState.gridVersion !== undefined && rawState.gridVersion !== GRID_VERSION) ||
+    rawState.instances.length > GRID_COLUMNS * GRID_ROWS ||
+    rawState.instances.length !== rawState.layout.length
+  )
     throw invalid();
   const identifier = (id: unknown): id is string =>
     typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(id);
@@ -228,7 +256,7 @@ function validateWorkbenchState(value: unknown): WorkbenchState {
   const seen = new Set<string>();
   for (const raw of rawState.instances) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw invalid();
-    const { instanceId, componentType, presetId, configVersion, revision, config } = raw as Record<
+    const { instanceId, componentType, sizeId, configVersion, revision, config } = raw as Record<
       string,
       unknown
     >;
@@ -236,7 +264,7 @@ function validateWorkbenchState(value: unknown): WorkbenchState {
       !identifier(instanceId) ||
       seen.has(instanceId) ||
       !identifier(componentType) ||
-      !identifier(presetId) ||
+      !identifier(sizeId) ||
       !Number.isSafeInteger(configVersion) ||
       (configVersion as number) < 1 ||
       !Number.isSafeInteger(revision) ||
@@ -248,7 +276,7 @@ function validateWorkbenchState(value: unknown): WorkbenchState {
     instances.push({
       instanceId,
       componentType,
-      presetId,
+      sizeId,
       configVersion: configVersion as number,
       revision: revision as number,
       config: clone(config),
@@ -272,8 +300,8 @@ function validateWorkbenchState(value: unknown): WorkbenchState {
       y < 0 ||
       width < 1 ||
       height < 1 ||
-      x + width > 7 ||
-      y + height > 5
+      x + width > columns ||
+      y + height > rows
     )
       throw invalid();
     if (
@@ -290,7 +318,24 @@ function validateWorkbenchState(value: unknown): WorkbenchState {
     // Select only the canonical fields so callers cannot persist arbitrary data.
     layout.push({ instanceId, x, y, width, height });
   }
-  return { revision: rawState.revision as number, instances, layout };
+  return { gridVersion: GRID_VERSION, revision: rawState.revision as number, instances, layout };
+}
+
+/** Subdivide a stored legacy grid once, preserving every widget's visible position and size. */
+function readStoredWorkbench(value: WorkbenchState): WorkbenchState {
+  if (value.gridVersion === GRID_VERSION) return validateWorkbenchState(value);
+  const legacy = validateWorkbenchState(value, 7, 5);
+  return validateWorkbenchState({
+    ...legacy,
+    revision: legacy.revision + 1,
+    layout: legacy.layout.map((item) => ({
+      ...item,
+      x: item.x * 2,
+      y: item.y * 2,
+      width: item.width * 2,
+      height: item.height * 2,
+    })),
+  });
 }
 
 /** Reject values that JSON would silently drop or coerce before encrypted persistence. */
@@ -335,6 +380,8 @@ export interface RepositoryOptions {
   defaultWorkbench?: () => WorkbenchState;
   /** Pure catalog validation; unavailable component types must remain preserved. */
   validateWorkbench?: (state: WorkbenchState) => WorkbenchState;
+  /** Reconcile retired display sizes when reading a stored catalog; never alters write input. */
+  reconcileWorkbenchSizes?: (state: WorkbenchState) => WorkbenchState;
 }
 
 function uniqueSpaceName(snapshot: Snapshot, name?: string): string {
@@ -359,6 +406,7 @@ export class TabvoRepository {
   private readonly broadcast: boolean;
   private readonly defaultWorkbench: () => WorkbenchState;
   private readonly catalogValidator?: RepositoryOptions['validateWorkbench'];
+  private readonly reconcileWorkbenchSizes?: RepositoryOptions['reconcileWorkbenchSizes'];
 
   constructor(options: RepositoryOptions = {}) {
     this.databaseName = options.databaseName ?? DATABASE_NAME;
@@ -366,6 +414,7 @@ export class TabvoRepository {
     this.defaultWorkbench =
       options.defaultWorkbench ?? (() => ({ revision: 0, instances: [], layout: [] }));
     this.catalogValidator = options.validateWorkbench;
+    this.reconcileWorkbenchSizes = options.reconcileWorkbenchSizes;
   }
 
   private validateWorkbench(state: unknown): WorkbenchState {
@@ -481,6 +530,7 @@ export class TabvoRepository {
     revision: number;
     snapshot: Snapshot;
     fingerprints: Map<string, RecordFingerprint>;
+    workbenchUpgraded: boolean;
   }> {
     const [db, key] = await Promise.all([this.open(), this.key()]);
     const transaction = db.transaction(['records', 'meta'], 'readonly');
@@ -491,6 +541,7 @@ export class TabvoRepository {
     ]);
     await done;
     const snapshot = emptySnapshot();
+    let workbenchUpgraded = false;
     const fingerprints = new Map<string, RecordFingerprint>();
     const values = await Promise.all(
       records.map(async (record) => ({
@@ -514,13 +565,34 @@ export class TabvoRepository {
         case 'note_history':
           snapshot.noteHistory.push(value as NoteHistory);
           break;
+        case 'todo_lists':
+          snapshot.todoLists.push(value as TodoList);
+          break;
+        case 'todo_tasks':
+          snapshot.todoTasks.push(value as TodoTask);
+          break;
+        case 'calendars':
+          snapshot.calendars.push(value as Calendar);
+          break;
+        case 'calendar_events':
+          snapshot.calendarEvents.push(value as CalendarEvent);
+          break;
         case 'settings': {
           const settings = value as Settings;
+          workbenchUpgraded =
+            settings.workbench !== undefined && settings.workbench.gridVersion === undefined;
+          let workbench =
+            settings.workbench === undefined ? undefined : readStoredWorkbench(settings.workbench);
+          if (workbench && this.reconcileWorkbenchSizes) {
+            const current = validateWorkbenchState(this.reconcileWorkbenchSizes(workbench));
+            if (JSON.stringify(current) !== JSON.stringify(workbench)) workbenchUpgraded = true;
+            workbench = current;
+          }
           snapshot.settings = {
             currentSpaceId: settings.currentSpaceId ?? EMPTY_SETTINGS.currentSpaceId,
             defaultSpaceId: settings.defaultSpaceId ?? EMPTY_SETTINGS.defaultSpaceId,
             language: settings.language ?? EMPTY_SETTINGS.language,
-            ...(settings.workbench === undefined ? {} : { workbench: settings.workbench }),
+            ...(workbench === undefined ? {} : { workbench }),
           };
           break;
         }
@@ -532,7 +604,13 @@ export class TabvoRepository {
     snapshot.navigation.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
     snapshot.notes.sort((a, b) => b.updatedAt - a.updatedAt);
     snapshot.noteHistory.sort((a, b) => b.createdAt - a.createdAt);
-    return { revision: revision ?? 0, snapshot, fingerprints };
+    snapshot.todoLists.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    snapshot.todoTasks.sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
+    snapshot.calendars.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    snapshot.calendarEvents.sort(
+      (a, b) => a.start.localeCompare(b.start) || a.id.localeCompare(b.id),
+    );
+    return { revision: revision ?? 0, snapshot, fingerprints, workbenchUpgraded };
   }
 
   private async encryptedChanges(
@@ -554,6 +632,10 @@ export class TabvoRepository {
     snapshot.navigation.forEach((item) => add('navigation', item.id, item.spaceId, item));
     snapshot.notes.forEach((item) => add('notes', item.id, 'global', item));
     snapshot.noteHistory.forEach((item) => add('note_history', item.id, 'global', item));
+    snapshot.todoLists.forEach((item) => add('todo_lists', item.id, 'global', item));
+    snapshot.todoTasks.forEach((item) => add('todo_tasks', item.id, 'global', item));
+    snapshot.calendars.forEach((item) => add('calendars', item.id, 'global', item));
+    snapshot.calendarEvents.forEach((item) => add('calendar_events', item.id, 'global', item));
     add('settings', 'settings', 'local', snapshot.settings);
     return { records: await Promise.all(records), deleted: [...deleted] };
   }
@@ -611,7 +693,11 @@ export class TabvoRepository {
     if (!this.initialization) {
       this.initialization = (async () => {
         const existing = await this.load();
-        if (existing.snapshot.spaces.length && existing.snapshot.settings.workbench !== undefined)
+        if (
+          existing.snapshot.spaces.length &&
+          existing.snapshot.settings.workbench !== undefined &&
+          !existing.workbenchUpgraded
+        )
           return;
         await this.mutate((snapshot) => {
           if (!snapshot.spaces.length) {
@@ -642,12 +728,15 @@ export class TabvoRepository {
   }
 
   async initialize(): Promise<Snapshot> {
-    await this.ensureInitialized();
-    return (await this.load()).snapshot;
+    return this.readSnapshot();
   }
 
   async readSnapshot(): Promise<Snapshot> {
     await this.ensureInitialized();
+    const current = await this.load();
+    if (!current.workbenchUpgraded) return current.snapshot;
+    // Re-registering a module can retire old sizes after initialization was cached.
+    await this.mutate(() => undefined);
     return (await this.load()).snapshot;
   }
 
@@ -901,6 +990,333 @@ export class TabvoRepository {
     });
   }
 
+  private requireCalendar(snapshot: Snapshot, id: string): Calendar {
+    const calendar = snapshot.calendars.find((item) => item.id === id);
+    if (!calendar) throw new DataError('这个日历已不存在。', 'NOT_FOUND');
+    return calendar;
+  }
+
+  private requireCalendarEvent(snapshot: Snapshot, id: string): CalendarEvent {
+    const event = snapshot.calendarEvents.find((item) => item.id === id);
+    if (!event) throw new DataError('这项日程已不存在。', 'NOT_FOUND');
+    return event;
+  }
+
+  private validateCalendarLimits(snapshot: Snapshot): void {
+    if (
+      snapshot.calendars.length > CALENDAR_LIMITS.calendars ||
+      snapshot.calendarEvents.length > CALENDAR_LIMITS.events
+    )
+      throw new DataError('日历或日程数量已达上限，请先整理后重试。', 'CALENDAR_LIMIT');
+    if (sizeOf(snapshot.calendars) + sizeOf(snapshot.calendarEvents) > CALENDAR_LIMITS.bytes)
+      throw new DataError('日历数据已达到 8 MiB，请缩减备注后重试。', 'CALENDAR_LIMIT');
+  }
+
+  async createCalendar(title: string, color = '#ff6a4d'): Promise<Calendar> {
+    const cleanTitle = calendarTitle(title, 80);
+    if (typeof color !== 'string') throw new DataError('请选择有效的日历颜色。');
+    const cleanColor = spaceColor(color);
+    await this.ensureInitialized();
+    return this.mutate((snapshot) => {
+      const now = Date.now();
+      const calendar: Calendar = {
+        id: makeId(),
+        title: cleanTitle,
+        color: cleanColor,
+        createdAt: now,
+        updatedAt: now,
+      };
+      snapshot.calendars.push(calendar);
+      this.validateCalendarLimits(snapshot);
+      return calendar;
+    });
+  }
+
+  async updateCalendar(id: string, patch: { title?: string; color?: string }): Promise<Calendar> {
+    if (
+      !patch ||
+      typeof patch !== 'object' ||
+      Array.isArray(patch) ||
+      Object.keys(patch).some((key) => !['title', 'color'].includes(key))
+    )
+      throw new DataError('日历信息无效。');
+    const clean: { title?: string; color?: string } = {};
+    if (Object.hasOwn(patch, 'title')) clean.title = calendarTitle(patch.title, 80);
+    if (Object.hasOwn(patch, 'color')) {
+      if (typeof patch.color !== 'string') throw new DataError('请选择有效的日历颜色。');
+      clean.color = spaceColor(patch.color);
+    }
+    await this.ensureInitialized();
+    return this.mutate((snapshot) => {
+      const calendar = this.requireCalendar(snapshot, id);
+      Object.assign(calendar, clean);
+      calendar.updatedAt = Math.max(Date.now(), calendar.updatedAt + 1);
+      this.validateCalendarLimits(snapshot);
+      return calendar;
+    });
+  }
+
+  async deleteCalendar(id: string): Promise<void> {
+    await this.ensureInitialized();
+    return this.mutate((snapshot) => {
+      this.requireCalendar(snapshot, id);
+      snapshot.calendars = snapshot.calendars.filter((calendar) => calendar.id !== id);
+      snapshot.calendarEvents = snapshot.calendarEvents.filter((event) => event.calendarId !== id);
+    });
+  }
+
+  async createCalendarEvent(calendarId: string, input: NewCalendarEvent): Promise<CalendarEvent> {
+    const clean = parseCalendarEventInput(input);
+    await this.ensureInitialized();
+    return this.mutate((snapshot) => {
+      const calendar = this.requireCalendar(snapshot, calendarId);
+      const now = Date.now();
+      const event: CalendarEvent = {
+        id: makeId(),
+        calendarId,
+        ...clean,
+        revision: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+      snapshot.calendarEvents.push(event);
+      calendar.updatedAt = Math.max(now, calendar.updatedAt + 1);
+      this.validateCalendarLimits(snapshot);
+      return event;
+    });
+  }
+
+  async updateCalendarEvent(
+    id: string,
+    patch: CalendarEventPatch,
+    expectedRevision: number,
+  ): Promise<CalendarEvent> {
+    assertCalendarEventPatch(patch);
+    const input = clone(patch);
+    await this.ensureInitialized();
+    return this.mutate((snapshot) => {
+      const event = this.requireCalendarEvent(snapshot, id);
+      if (
+        !Number.isSafeInteger(expectedRevision) ||
+        expectedRevision < 0 ||
+        event.revision !== expectedRevision
+      )
+        throw new DataError(
+          '日程已在其他页面修改，当前输入已保留，请读取最新版本后再编辑。',
+          'CALENDAR_REVISION',
+        );
+      const clean = parseCalendarEventInput({
+        title: event.title,
+        description: event.description,
+        allDay: event.allDay,
+        start: event.start,
+        end: event.end,
+        timeZone: event.timeZone,
+        ...input,
+      });
+      Object.assign(event, clean);
+      event.revision += 1;
+      event.updatedAt = Math.max(Date.now(), event.updatedAt + 1);
+      const calendar = this.requireCalendar(snapshot, event.calendarId);
+      calendar.updatedAt = Math.max(event.updatedAt, calendar.updatedAt + 1);
+      this.validateCalendarLimits(snapshot);
+      return event;
+    });
+  }
+
+  async deleteCalendarEvent(id: string): Promise<void> {
+    await this.ensureInitialized();
+    return this.mutate((snapshot) => {
+      const event = this.requireCalendarEvent(snapshot, id);
+      const calendar = this.requireCalendar(snapshot, event.calendarId);
+      calendar.updatedAt = Math.max(Date.now(), calendar.updatedAt + 1);
+      snapshot.calendarEvents = snapshot.calendarEvents.filter((event) => event.id !== id);
+    });
+  }
+
+  private requireTodoList(snapshot: Snapshot, id: string): TodoList {
+    const list = snapshot.todoLists.find((item) => item.id === id);
+    if (!list) throw new DataError('这个清单已不存在。', 'NOT_FOUND');
+    return list;
+  }
+
+  private requireTodoTask(snapshot: Snapshot, id: string): TodoTask {
+    const task = snapshot.todoTasks.find((item) => item.id === id);
+    if (!task) throw new DataError('这项待办已不存在。', 'NOT_FOUND');
+    return task;
+  }
+
+  private validateTodoLimits(snapshot: Snapshot): void {
+    if (
+      snapshot.todoLists.length > TODO_LIMITS.lists ||
+      snapshot.todoTasks.length > TODO_LIMITS.tasks
+    )
+      throw new DataError('清单或待办数量已达上限，请先整理后重试。', 'TODO_LIMIT');
+    if (sizeOf(snapshot.todoLists) + sizeOf(snapshot.todoTasks) > TODO_LIMITS.bytes)
+      throw new DataError('待办数据已达到 4 MiB，请缩减备注后重试。', 'TODO_LIMIT');
+  }
+
+  async createTodoList(title: string): Promise<TodoList> {
+    const clean = cleanTodoTitle(title, 80);
+    await this.ensureInitialized();
+    return this.mutate((snapshot) => {
+      const now = Date.now();
+      const list: TodoList = { id: makeId(), title: clean, createdAt: now, updatedAt: now };
+      snapshot.todoLists.push(list);
+      this.validateTodoLimits(snapshot);
+      return list;
+    });
+  }
+
+  async updateTodoList(id: string, title: string): Promise<TodoList> {
+    const clean = cleanTodoTitle(title, 80);
+    await this.ensureInitialized();
+    return this.mutate((snapshot) => {
+      const list = this.requireTodoList(snapshot, id);
+      list.title = clean;
+      list.updatedAt = Math.max(Date.now(), list.updatedAt + 1);
+      this.validateTodoLimits(snapshot);
+      return list;
+    });
+  }
+
+  /** An explicit list deletion also deletes its tasks, never another list's data. */
+  async deleteTodoList(id: string): Promise<void> {
+    await this.ensureInitialized();
+    return this.mutate((snapshot) => {
+      this.requireTodoList(snapshot, id);
+      snapshot.todoLists = snapshot.todoLists.filter((item) => item.id !== id);
+      snapshot.todoTasks = snapshot.todoTasks.filter((item) => item.listId !== id);
+    });
+  }
+
+  async createTodoTask(listId: string, input: NewTodoTask): Promise<TodoTask> {
+    const clean = parseTodoTaskInput(input, false);
+    await this.ensureInitialized();
+    return this.mutate((snapshot) => {
+      const list = this.requireTodoList(snapshot, listId);
+      const now = Date.now();
+      const task: TodoTask = {
+        id: makeId(),
+        listId,
+        ...clean,
+        completed: false,
+        revision: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+      snapshot.todoTasks.push(task);
+      list.updatedAt = Math.max(now, list.updatedAt + 1);
+      this.validateTodoLimits(snapshot);
+      return task;
+    });
+  }
+
+  /** Editing fields requires the version the user actually opened. */
+  async updateTodoTask(
+    id: string,
+    patch: TodoTaskPatch,
+    expectedRevision: number,
+  ): Promise<TodoTask> {
+    const clean = parseTodoTaskInput(patch, true);
+    await this.ensureInitialized();
+    return this.mutate((snapshot) => {
+      const task = this.requireTodoTask(snapshot, id);
+      if (
+        !Number.isSafeInteger(expectedRevision) ||
+        expectedRevision < 0 ||
+        task.revision !== expectedRevision
+      )
+        throw new DataError(
+          '待办已在其他页面修改。当前输入已保留，请重新读取后再编辑。',
+          'TODO_REVISION',
+        );
+      Object.assign(task, clean);
+      task.revision += 1;
+      task.updatedAt = Math.max(Date.now(), task.updatedAt + 1);
+      const list = this.requireTodoList(snapshot, task.listId);
+      list.updatedAt = Math.max(task.updatedAt, list.updatedAt + 1);
+      this.validateTodoLimits(snapshot);
+      return task;
+    });
+  }
+
+  /** Patch only completion on the latest record, preserving concurrent text edits. */
+  async setTodoTaskCompleted(id: string, completed: boolean): Promise<TodoTask> {
+    if (typeof completed !== 'boolean') throw new DataError('待办状态无效。', 'TODO_STATUS');
+    await this.ensureInitialized();
+    return this.mutate((snapshot) => {
+      const task = this.requireTodoTask(snapshot, id);
+      if (task.completed === completed) return task;
+      task.completed = completed;
+      task.revision += 1;
+      task.updatedAt = Math.max(Date.now(), task.updatedAt + 1);
+      const list = this.requireTodoList(snapshot, task.listId);
+      list.updatedAt = Math.max(task.updatedAt, list.updatedAt + 1);
+      this.validateTodoLimits(snapshot);
+      return task;
+    });
+  }
+
+  async setTodoTaskImportant(id: string, important: boolean): Promise<TodoTask> {
+    if (typeof important !== 'boolean') throw new DataError('重要标记无效。', 'TODO_STATUS');
+    await this.ensureInitialized();
+    return this.mutate((snapshot) => {
+      const task = this.requireTodoTask(snapshot, id);
+      if ((task.important ?? false) === important) return task;
+      task.important = important;
+      task.revision += 1;
+      task.updatedAt = Math.max(Date.now(), task.updatedAt + 1);
+      const list = this.requireTodoList(snapshot, task.listId);
+      list.updatedAt = Math.max(task.updatedAt, list.updatedAt + 1);
+      this.validateTodoLimits(snapshot);
+      return task;
+    });
+  }
+
+  async setTodoTaskMyDay(id: string, date: string | null): Promise<TodoTask> {
+    const clean = parseTodoDueDate(date);
+    await this.ensureInitialized();
+    return this.mutate((snapshot) => {
+      const task = this.requireTodoTask(snapshot, id);
+      if ((task.myDayDate ?? null) === clean) return task;
+      task.myDayDate = clean;
+      task.revision += 1;
+      task.updatedAt = Math.max(Date.now(), task.updatedAt + 1);
+      const list = this.requireTodoList(snapshot, task.listId);
+      list.updatedAt = Math.max(task.updatedAt, list.updatedAt + 1);
+      this.validateTodoLimits(snapshot);
+      return task;
+    });
+  }
+
+  async moveTodoTask(id: string, listId: string): Promise<TodoTask> {
+    await this.ensureInitialized();
+    return this.mutate((snapshot) => {
+      const task = this.requireTodoTask(snapshot, id);
+      const destination = this.requireTodoList(snapshot, listId);
+      if (task.listId === listId) return task;
+      const previous = this.requireTodoList(snapshot, task.listId);
+      task.listId = listId;
+      task.revision += 1;
+      task.updatedAt = Math.max(Date.now(), task.updatedAt + 1);
+      previous.updatedAt = Math.max(task.updatedAt, previous.updatedAt + 1);
+      destination.updatedAt = Math.max(task.updatedAt, destination.updatedAt + 1);
+      this.validateTodoLimits(snapshot);
+      return task;
+    });
+  }
+
+  async deleteTodoTask(id: string): Promise<void> {
+    await this.ensureInitialized();
+    return this.mutate((snapshot) => {
+      const task = this.requireTodoTask(snapshot, id);
+      const list = this.requireTodoList(snapshot, task.listId);
+      list.updatedAt = Math.max(Date.now(), list.updatedAt + 1);
+      snapshot.todoTasks = snapshot.todoTasks.filter((item) => item.id !== id);
+    });
+  }
+
   async createNote(
     input: { title?: string; body?: string } = {},
     source?: NoteSourceUpdate,
@@ -1104,9 +1520,9 @@ export class TabvoRepository {
     });
   }
 
-  async changeWidgetPreset(
+  async changeWidgetSize(
     instanceId: string,
-    presetId: string,
+    sizeId: string,
     placement: WidgetPlacement,
     expectedRevision: number,
   ): Promise<WidgetInstance> {
@@ -1116,12 +1532,12 @@ export class TabvoRepository {
       const workbench = snapshot.settings.workbench!;
       const current = this.requireWidget(workbench, instanceId, expectedRevision);
       if (cells.instanceId !== instanceId)
-        throw new DataError('组件预设与布局不匹配。', 'WORKBENCH_LAYOUT');
+        throw new DataError('组件尺寸与布局不匹配。', 'WORKBENCH_LAYOUT');
       const next = this.validateWorkbench({
         revision: workbench.revision + 1,
         instances: workbench.instances.map((item) =>
           item.instanceId === instanceId
-            ? { ...current, presetId, revision: current.revision + 1 }
+            ? { ...current, sizeId, revision: current.revision + 1 }
             : item,
         ),
         layout: workbench.layout.map((item) => (item.instanceId === instanceId ? cells : item)),
@@ -1183,7 +1599,7 @@ export class TabvoRepository {
           const before = previous.get(item.instanceId);
           const changed =
             before &&
-            (before.presetId !== item.presetId ||
+            (before.sizeId !== item.sizeId ||
               before.configVersion !== item.configVersion ||
               serializeWidgetConfig(before.config) !== serializeWidgetConfig(item.config));
           return { ...item, revision: before ? before.revision + (changed ? 1 : 0) : 0 };
@@ -1207,6 +1623,15 @@ export class TabvoRepository {
 
 export type {
   Snapshot,
+  Calendar,
+  CalendarEvent,
+  NewCalendarEvent,
+  CalendarEventPatch,
+  TodoList,
+  TodoTask,
+  TodoStep,
+  NewTodoTask,
+  TodoTaskPatch,
   Space,
   Note,
   NoteHistory,

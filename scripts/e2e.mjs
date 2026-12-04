@@ -445,9 +445,9 @@ try {
       }
       await page.screenshot({ path: 'test-results/newtab-grid-editing.png' });
       await notes.click({ button: 'right', position: { x: 16, y: 16 } });
-      const sizeMenu = page.getByRole('menuitem', { name: '组件规格', exact: true });
+      const sizeMenu = page.getByRole('menuitem', { name: '组件尺寸', exact: true });
       await sizeMenu.hover();
-      const large = page.getByRole('menuitemradio', { name: /^详细/ });
+      const large = page.getByRole('menuitemradio', { name: '2×2', exact: true });
       await large.waitFor();
       const trigger = await sizeMenu.boundingBox();
       const submenu = await large.evaluate((element) => {

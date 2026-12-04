@@ -1,9 +1,15 @@
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useForm } from '@tanstack/react-form';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
 import { NativeSelect, NativeSelectOption } from '../../components/ui/native-select';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '../../components/ui/dropdown-menu';
 import {
   ChevronDown,
   ChevronRight,
@@ -15,6 +21,7 @@ import {
   Plus,
   Settings,
   Star,
+  Trash2,
 } from 'lucide-react';
 import { createReactView } from '../../host/react-view';
 import { useTabvo, useT, repository, act, notice } from '../../ui/store';
@@ -29,13 +36,37 @@ import './styles.css';
 
 const colors = ['#FF6A4D', '#D9C7A8', '#8EA998', '#8B9DC3', '#B395C5', '#D7AC62'];
 const collapsedBySpace = new Map<string, Set<string>>();
+
+/** Keep a closing form only for its exit; old callbacks cannot clear a later session. */
+function useModalSession<Value>() {
+  const sequence = useRef(0);
+  const [current, setCurrent] = useState<{
+    sequence: number;
+    value: Value;
+    open: boolean;
+  } | null>(null);
+  return {
+    current,
+    show(value: Value) {
+      setCurrent({ sequence: ++sequence.current, value, open: true });
+    },
+    close(session: number) {
+      setCurrent((value) => (value?.sequence === session ? { ...value, open: false } : value));
+    },
+    complete(session: number, open: boolean) {
+      if (!open) setCurrent((value) => (value?.sequence === session && !value.open ? null : value));
+    },
+  };
+}
+
 function Favorites() {
   const { snapshot } = useTabvo();
   const t = useT();
   const [query, setQuery] = useState('');
-  const [spaceForm, setSpaceForm] = useState<Space | 'new' | null>(null);
-  const [deleteSpace, setDeleteSpace] = useState<Space | null>(null);
-  const [navigationForm, setNavigationForm] = useState<Partial<Navigation> | null>(null);
+  const spaceDialog = useModalSession<Space | 'new'>();
+  const deleteDialog = useModalSession<Space>();
+  const folderDeleteDialog = useModalSession<Navigation>();
+  const navigationDialog = useModalSession<{ item: Partial<Navigation>; spaceId: string }>();
   const [, redraw] = useState(0);
   const drag = useFavoriteDrag({
     navigation: snapshot?.navigation ?? [],
@@ -49,6 +80,9 @@ function Favorites() {
   if (!snapshot) return null;
   const space =
     snapshot.spaces.find((s) => s.id === snapshot.settings.currentSpaceId) ?? snapshot.spaces[0]!;
+  function openNavigationForm(item: Partial<Navigation>) {
+    navigationDialog.show({ item, spaceId: space.id });
+  }
   const items = snapshot.navigation
     .filter((item) => item.spaceId === space.id)
     .sort((a, b) => a.order - b.order);
@@ -111,7 +145,7 @@ function Favorites() {
           contentClassName="favorites-menu"
           trigger={<Ellipsis size={16} />}
           actions={[
-            { label: t('编辑收藏', 'Edit favorite'), onSelect: () => setNavigationForm(site) },
+            { label: t('编辑收藏', 'Edit favorite'), onSelect: () => openNavigationForm(site) },
             {
               label: t('向上移动', 'Move up'),
               onSelect: () => {
@@ -162,37 +196,35 @@ function Favorites() {
           onDragOver={(event) => drag.overFolder(event, folder.id)}
           onDrop={(event) => drag.dropFolder(event, folder.id)}
         >
-          <Button
-            variant="ghost"
-            type="button"
-            onClick={() => toggle(folder.id)}
-            aria-expanded={!collapsed.has(folder.id)}
-          >
-            {collapsed.has(folder.id) ? (
-              <ChevronRight className="size-3" size={12} />
-            ) : (
-              <ChevronDown className="size-3" size={12} />
-            )}
-            <span>{folder.title}</span>
-          </Button>
-          <Menu
-            label={t(`管理 ${folder.title}`, `Manage ${folder.title}`)}
-            trigger={<Ellipsis size={16} />}
-            contentClassName="favorites-menu"
-            actions={[
-              {
-                label: t('添加收藏', 'Add favorite'),
-                onSelect: () => setNavigationForm({ type: 'site', folderId: folder.id }),
-              },
-              { label: t('重命名', 'Rename'), onSelect: () => setNavigationForm(folder) },
-              {
-                label: t('删除', 'Delete'),
-                danger: true,
-                onSelect: () =>
-                  act(repository.deleteNavigation(folder.id, { moveToFolderId: null })),
-              },
-            ]}
+          <FolderTitle
+            folder={folder}
+            expanded={!collapsed.has(folder.id)}
+            toggle={() => toggle(folder.id)}
           />
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={<Button variant="ghost" size="icon-sm" className="icon-button" />}
+              aria-label={t(`管理 ${folder.title}`, `Manage ${folder.title}`)}
+            >
+              <Ellipsis size={16} />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              className="dropdown favorites-menu folder-menu"
+              sideOffset={5}
+              align="end"
+              finalFocus={() => (folderDeleteDialog.current?.open ? false : true)}
+            >
+              <DropdownMenuItem
+                className="dropdown-item danger folder-delete-action"
+                variant="destructive"
+                aria-label={t('删除文件夹', 'Delete folder')}
+                title={t('删除文件夹', 'Delete folder')}
+                onClick={() => folderDeleteDialog.show(folder)}
+              >
+                <Trash2 size={16} />
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
         {!collapsed.has(folder.id) && (
           <div className="folder-children">
@@ -241,7 +273,7 @@ function Favorites() {
             className="icon-button"
             title={t('新增 Space', 'New Space')}
             aria-label={t('新增 Space', 'New Space')}
-            onClick={() => setSpaceForm('new')}
+            onClick={() => spaceDialog.show('new')}
           >
             <Plus size={16} />
           </Button>
@@ -251,7 +283,7 @@ function Favorites() {
             className="icon-button"
             title={t('编辑 Space', 'Edit Space')}
             aria-label={t('编辑 Space', 'Edit Space')}
-            onClick={() => setSpaceForm(space)}
+            onClick={() => spaceDialog.show(space)}
           >
             <Pencil size={16} />
           </Button>
@@ -262,13 +294,13 @@ function Favorites() {
             actions={[
               {
                 label: t('新建文件夹', 'New folder'),
-                onSelect: () => setNavigationForm({ type: 'folder' }),
+                onSelect: () => openNavigationForm({ type: 'folder' }),
               },
               {
                 label: t('删除 Space', 'Delete Space'),
                 disabled: snapshot.spaces.length <= 1,
                 danger: true,
-                onSelect: () => setDeleteSpace(space),
+                onSelect: () => deleteDialog.show(space),
               },
             ]}
           />
@@ -360,10 +392,10 @@ function Favorites() {
                   void getActivePage({ requestAccess: true })
                     .then((page) => {
                       if (!page) {
-                        setNavigationForm({ type: 'site' });
+                        openNavigationForm({ type: 'site' });
                         return;
                       }
-                      setNavigationForm({ type: 'site', title: page.title, url: page.url });
+                      openNavigationForm({ type: 'site', title: page.title, url: page.url });
                     })
                     .catch(notice);
                 }}
@@ -384,19 +416,256 @@ function Favorites() {
           </>
         )}
       </div>
-      {spaceForm && <SpaceForm space={spaceForm} close={() => setSpaceForm(null)} />}
-      {deleteSpace && <DeleteSpace space={deleteSpace} close={() => setDeleteSpace(null)} />}
-      {navigationForm && (
+      {spaceDialog.current && (
+        <SpaceForm
+          key={spaceDialog.current.sequence}
+          space={spaceDialog.current.value}
+          open={spaceDialog.current.open}
+          close={() => spaceDialog.close(spaceDialog.current!.sequence)}
+          onOpenChangeComplete={(open) => spaceDialog.complete(spaceDialog.current!.sequence, open)}
+        />
+      )}
+      {deleteDialog.current && (
+        <DeleteSpace
+          key={deleteDialog.current.sequence}
+          space={deleteDialog.current.value}
+          open={deleteDialog.current.open}
+          close={() => deleteDialog.close(deleteDialog.current!.sequence)}
+          onOpenChangeComplete={(open) =>
+            deleteDialog.complete(deleteDialog.current!.sequence, open)
+          }
+        />
+      )}
+      {folderDeleteDialog.current && (
+        <DeleteFolder
+          key={folderDeleteDialog.current.sequence}
+          folder={folderDeleteDialog.current.value}
+          open={folderDeleteDialog.current.open}
+          close={() => folderDeleteDialog.close(folderDeleteDialog.current!.sequence)}
+          onOpenChangeComplete={(open) =>
+            folderDeleteDialog.complete(folderDeleteDialog.current!.sequence, open)
+          }
+        />
+      )}
+      {navigationDialog.current && (
         <NavigationForm
-          item={navigationForm}
-          spaceId={space.id}
-          folders={folders}
-          close={() => setNavigationForm(null)}
+          key={navigationDialog.current.sequence}
+          item={navigationDialog.current.value.item}
+          spaceId={navigationDialog.current.value.spaceId}
+          folders={snapshot.navigation.filter(
+            (item) =>
+              item.type === 'folder' && item.spaceId === navigationDialog.current!.value.spaceId,
+          )}
+          open={navigationDialog.current.open}
+          close={() => navigationDialog.close(navigationDialog.current!.sequence)}
+          onOpenChangeComplete={(open) =>
+            navigationDialog.complete(navigationDialog.current!.sequence, open)
+          }
         />
       )}
     </div>
   );
 }
+
+function FolderTitle({
+  folder,
+  expanded,
+  toggle,
+}: {
+  folder: Navigation;
+  expanded: boolean;
+  toggle: () => void;
+}) {
+  const t = useT();
+  const errorId = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const pending = useRef(false);
+  const cancelled = useRef(false);
+  const restoreFocus = useRef(false);
+  const [editing, setEditing] = useState(false);
+  const [title, setTitle] = useState(folder.title);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (editing) {
+      input.current?.focus();
+      input.current?.select();
+    } else if (restoreFocus.current) {
+      restoreFocus.current = false;
+      trigger.current?.focus();
+    }
+  }, [editing]);
+
+  function rename() {
+    cancelled.current = false;
+    setTitle(folder.title);
+    setError('');
+    setEditing(true);
+  }
+  async function save(focus: boolean) {
+    if (!editing || pending.current || cancelled.current) return;
+    const value = title.trim();
+    if (!value || value.length > 200) {
+      setError(
+        !value
+          ? t('请输入文件夹名称。', 'Enter a folder name.')
+          : t('名称最多 200 个字符。', 'Use at most 200 characters.'),
+      );
+      return;
+    }
+    if (value === folder.title) {
+      restoreFocus.current = focus;
+      setEditing(false);
+      return;
+    }
+    pending.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      await repository.updateNavigation(folder.id, { title: value });
+      restoreFocus.current = focus;
+      setEditing(false);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  }
+  const chevron = expanded ? (
+    <ChevronDown className="size-3" size={12} />
+  ) : (
+    <ChevronRight className="size-3" size={12} />
+  );
+  return editing ? (
+    <div className="folder-title-editor" aria-busy={busy}>
+      {chevron}
+      <Input
+        ref={input}
+        value={title}
+        readOnly={busy}
+        aria-label={t('文件夹名称', 'Folder name')}
+        aria-invalid={!!error}
+        aria-describedby={error ? errorId : undefined}
+        onChange={(event) => {
+          setTitle(event.target.value);
+          setError('');
+        }}
+        onBlur={() => void save(false)}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return;
+          if (event.key !== 'Enter' && event.key !== 'Escape') return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (pending.current) return;
+          if (event.key === 'Enter') {
+            void save(true);
+          } else {
+            cancelled.current = true;
+            restoreFocus.current = true;
+            setEditing(false);
+          }
+        }}
+      />
+      {error && (
+        <span className="folder-rename-error" id={errorId} role="alert">
+          {error}
+        </span>
+      )}
+    </div>
+  ) : (
+    <Button
+      ref={trigger}
+      variant="ghost"
+      type="button"
+      onClick={toggle}
+      aria-expanded={expanded}
+      aria-keyshortcuts="F2"
+      onKeyDown={(event) => {
+        if (event.key !== 'F2') return;
+        event.preventDefault();
+        rename();
+      }}
+    >
+      {chevron}
+      <span
+        className="folder-name"
+        title={t('双击重命名', 'Double-click to rename')}
+        onClick={(event) => event.stopPropagation()}
+        onDoubleClick={(event) => {
+          event.stopPropagation();
+          rename();
+        }}
+      >
+        {folder.title}
+      </span>
+    </Button>
+  );
+}
+
+function DeleteFolder({
+  folder,
+  open,
+  close,
+  onOpenChangeComplete,
+}: {
+  folder: Navigation;
+  open: boolean;
+  close: () => void;
+  onOpenChangeComplete: (open: boolean) => void;
+}) {
+  const t = useT();
+  const pending = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function remove() {
+    if (!open || pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      await repository.deleteNavigation(folder.id, { moveToFolderId: null });
+      collapsedBySpace.get(folder.spaceId)?.delete(folder.id);
+      close();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  }
+  return (
+    <Modal
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && !pending.current) close();
+      }}
+      onOpenChangeComplete={onOpenChangeComplete}
+      title={t(`删除「${folder.title}」？`, `Delete “${folder.title}”?`)}
+      description={t(
+        '其中的收藏会保留，并移到所属空间的根目录。',
+        'Favorites inside will be kept at the root of their Space.',
+      )}
+    >
+      {error && (
+        <p className="text-destructive text-sm" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="dialog-actions">
+        <Button variant="outline" type="button" disabled={busy} onClick={close}>
+          {t('取消', 'Cancel')}
+        </Button>
+        <Button variant="destructive" type="button" disabled={busy} onClick={() => void remove()}>
+          {busy ? t('删除中…', 'Deleting…') : t('删除文件夹', 'Delete folder')}
+        </Button>
+      </div>
+    </Modal>
+  );
+}
+
 function FieldErrors({ id, errors }: { id: string; errors: readonly unknown[] }) {
   return errors.length ? (
     <p id={id} className="text-destructive text-xs" role="alert">
@@ -405,7 +674,17 @@ function FieldErrors({ id, errors }: { id: string; errors: readonly unknown[] })
   ) : null;
 }
 
-export function SpaceForm({ space, close }: { space: Space | 'new'; close: () => void }) {
+export function SpaceForm({
+  space,
+  open,
+  close,
+  onOpenChangeComplete,
+}: {
+  space: Space | 'new';
+  open: boolean;
+  close: () => void;
+  onOpenChangeComplete: (open: boolean) => void;
+}) {
   const { snapshot } = useTabvo();
   const t = useT(),
     id = useId();
@@ -431,7 +710,7 @@ export function SpaceForm({ space, close }: { space: Space | 'new'; close: () =>
   }
   // Keep the existing name-on-blur and color-on-click saves, serialized in input order.
   function saveImmediately(patch: Partial<typeof initial>) {
-    if (!existing) return;
+    if (!existing || !open) return;
     setError('');
     const task = pending.current
       .catch(() => undefined)
@@ -456,6 +735,7 @@ export function SpaceForm({ space, close }: { space: Space | 'new'; close: () =>
   const form = useForm({
     defaultValues: initial,
     onSubmit: async ({ value }) => {
+      if (!open) return;
       setError('');
       try {
         if (existing) {
@@ -475,10 +755,11 @@ export function SpaceForm({ space, close }: { space: Space | 'new'; close: () =>
   });
   return (
     <Modal
-      open
-      onOpenChange={(open) => {
-        if (!open && !form.state.isSubmitting) close();
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && !form.state.isSubmitting) close();
       }}
+      onOpenChangeComplete={onOpenChangeComplete}
       title={existing ? t('编辑 Space', 'Edit Space') : t('新建 Space', 'New Space')}
     >
       <form
@@ -578,7 +859,17 @@ export function SpaceForm({ space, close }: { space: Space | 'new'; close: () =>
   );
 }
 
-function DeleteSpace({ space, close }: { space: Space; close: () => void }) {
+function DeleteSpace({
+  space,
+  open,
+  close,
+  onOpenChangeComplete,
+}: {
+  space: Space;
+  open: boolean;
+  close: () => void;
+  onOpenChangeComplete: (open: boolean) => void;
+}) {
   const { snapshot } = useTabvo();
   const t = useT(),
     id = useId();
@@ -591,6 +882,7 @@ function DeleteSpace({ space, close }: { space: Space; close: () => void }) {
   const form = useForm({
     defaultValues: initial,
     onSubmit: async ({ value }) => {
+      if (!open) return;
       setError('');
       try {
         await repository.deleteSpace(space.id, {
@@ -605,10 +897,11 @@ function DeleteSpace({ space, close }: { space: Space; close: () => void }) {
   });
   return (
     <Modal
-      open
-      onOpenChange={(open) => {
-        if (!open && !form.state.isSubmitting) close();
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && !form.state.isSubmitting) close();
       }}
+      onOpenChangeComplete={onOpenChangeComplete}
       title={t(`删除「${space.name}」？`, `Delete “${space.name}”?`)}
     >
       <form
@@ -717,12 +1010,16 @@ export function NavigationForm({
   item,
   spaceId,
   folders,
+  open,
   close,
+  onOpenChangeComplete,
 }: {
   item: Partial<Navigation>;
   spaceId: string;
   folders: Navigation[];
+  open: boolean;
   close: () => void;
+  onOpenChangeComplete: (open: boolean) => void;
 }) {
   const t = useT(),
     id = useId();
@@ -736,6 +1033,7 @@ export function NavigationForm({
   const form = useForm({
     defaultValues: initial,
     onSubmit: async ({ value }) => {
+      if (!open) return;
       setError('');
       try {
         const values = {
@@ -758,10 +1056,11 @@ export function NavigationForm({
   });
   return (
     <Modal
-      open
-      onOpenChange={(open) => {
-        if (!open && !form.state.isSubmitting) close();
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && !form.state.isSubmitting) close();
       }}
+      onOpenChangeComplete={onOpenChangeComplete}
       title={folder ? t('文件夹', 'Folder') : t('收藏', 'Favorite')}
     >
       <form

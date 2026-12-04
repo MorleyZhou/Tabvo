@@ -1,7 +1,7 @@
 import type { WidgetPlacement } from '../widget-system/contract';
 
-export const GRID_COLUMNS = 7;
-export const GRID_ROWS = 5;
+import { GRID_COLUMNS, GRID_ROWS } from '../widget-system/grid';
+export { GRID_COLUMNS, GRID_ROWS } from '../widget-system/grid';
 
 type WidgetId = string;
 type Layout = readonly WidgetPlacement[];
@@ -107,7 +107,7 @@ export function projectLayout(
 
 /**
  * Display-only projection. A narrow viewport may scroll beyond the canonical
- * five rows; callers must persist the original 7 × 5 cells, never this result.
+ * ten rows; callers must persist the original 14 × 10 cells, never this result.
  */
 export function projectViewport(
   layout: Layout,
@@ -123,7 +123,7 @@ export function projectViewport(
       ),
     )
   )
-    throw new RangeError('Viewport projection requires a canonical 7 × 5 layout.');
+    throw new RangeError('Viewport projection requires a canonical 14 × 10 layout.');
   const maximumRows = GRID_ROWS + layout.reduce((sum, item) => sum + item.height, 0);
   for (let rows = GRID_ROWS; ; rows += 1) {
     try {
@@ -226,14 +226,17 @@ function mapExpandedDrop(
   }
 
   // Repack with each original canonical size, retaining every instance. A drop
-  // that cannot fit this fixed 7 × 5 model is rejected without changing input.
+  // that cannot fit this fixed 14 × 10 model is rejected without changing input.
   const packed: WidgetPlacement[] = [];
   for (const item of desired) {
     const free = firstFree(item, packed, GRID_COLUMNS, GRID_ROWS);
     if (!free) return null;
     packed.push(free);
   }
-  return packed;
+  const actual = visualOrder(projectViewport(packed, columns).layout);
+  return actual.every((item, itemIndex) => item.instanceId === desired[itemIndex]!.instanceId)
+    ? packed
+    : null;
 }
 
 /**
@@ -269,7 +272,7 @@ export function moveWidgetInViewport(
     return { ...item, x: position.x, y: position.y };
   });
   // Restore each component's canonical dimensions after a viewport-only projection.
-  // Reject exotic input sizes that cannot safely return to the 7 × 5 model.
+  // Reject exotic input sizes that cannot safely return to the 14 × 10 model.
   if (
     !canonical.every((item, index) =>
       fits(
@@ -284,7 +287,45 @@ export function moveWidgetInViewport(
   return canonical;
 }
 
-/** Preset dimensions come from the component catalog, never a component-type switch. */
+/** Direct placement also swaps a single occupied desktop target when both rectangles still fit. */
+export function rearrangeWidgetInViewport(
+  layout: Layout,
+  id: WidgetId,
+  x: number,
+  y: number,
+  columns: number,
+  rows = GRID_ROWS,
+): WidgetPlacement[] | null {
+  const moved = moveWidgetInViewport(layout, id, x, y, columns, rows);
+  if (moved) return moved;
+  if (columns !== GRID_COLUMNS || rows !== GRID_ROWS || !Number.isFinite(x) || !Number.isFinite(y))
+    return null;
+  const current = layout.find((item) => item.instanceId === id);
+  if (!current) return null;
+  const requested = {
+    ...current,
+    x: Math.max(0, Math.min(columns - current.width, Math.round(x))),
+    y: Math.max(0, Math.min(rows - current.height, Math.round(y))),
+  };
+  const targets = layout.filter((item) => item.instanceId !== id && intersects(requested, item));
+  if (targets.length !== 1) return null;
+  const target = targets[0]!;
+  const next = { ...current, x: target.x, y: target.y };
+  const swapped = { ...target, x: current.x, y: current.y };
+  const others = layout.filter(
+    (item) => item.instanceId !== id && item.instanceId !== target.instanceId,
+  );
+  if (
+    !fits(next, [...others, swapped], columns, rows) ||
+    !fits(swapped, [...others, next], columns, rows)
+  )
+    return null;
+  return layout.map((item) =>
+    item.instanceId === id ? next : item.instanceId === target.instanceId ? swapped : { ...item },
+  );
+}
+
+/** Size dimensions come from the component catalog, never a component-type switch. */
 export function resizeWidget(
   layout: Layout,
   instanceId: string,

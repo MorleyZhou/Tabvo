@@ -1,6 +1,5 @@
-import { Button } from '../../components/ui/button';
 import { useEffect, useState } from 'react';
-import { Notebook, ArrowLeft } from 'lucide-react';
+import { Notebook } from 'lucide-react';
 import { useTabvo, useT } from '../../ui/store';
 import { Empty } from '../../ui/primitives';
 import { NoteDocument } from './NoteDocument';
@@ -28,7 +27,6 @@ export function DocumentPage({ route }: ComponentDocumentProps) {
     return (
       <DraftPage
         key={route.sidebarLink?.token ?? 'draft'}
-        back={back}
         sourceInstanceId={route.sidebarLink?.sourceInstanceId}
         onCreated={(note) => {
           if (
@@ -57,15 +55,6 @@ export function DocumentPage({ route }: ComponentDocumentProps) {
   if (!note)
     return (
       <div className="workspace-document note-document note-document-placeholder">
-        <Button
-          variant="ghost"
-          className="text-button"
-          aria-label={t('返回工作台', 'Back to workspace')}
-          onClick={back}
-        >
-          <ArrowLeft size={14} />
-          {t('工作台', 'Workspace')}
-        </Button>
         <Empty
           icon={<Notebook size={28} />}
           title={t('这篇便笺已不存在', 'This note is no longer available')}

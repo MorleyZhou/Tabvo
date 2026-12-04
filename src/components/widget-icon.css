@@ -1,0 +1,68 @@
+.workspace-widget-icon {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  container-type: size;
+  padding: 2px;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  color: var(--foreground);
+  cursor: pointer;
+  transition:
+    opacity var(--motion-duration-fast) var(--motion-ease-standard),
+    transform var(--motion-duration-fast) var(--motion-ease-standard);
+}
+.workspace-widget-symbol {
+  display: grid;
+  place-items: center;
+  width: min(54px, 100cqw, calc(100cqh - 21px));
+  aspect-ratio: 1;
+  flex-shrink: 0;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: 24%;
+  color: var(--primary);
+  background: var(--card);
+  box-shadow: 0 2px 5px color-mix(in srgb, var(--foreground) 5%, transparent);
+}
+.workspace-widget-symbol svg {
+  max-width: 60%;
+  max-height: 60%;
+}
+.workspace-widget-label {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workspace-widget-icon:hover:not(:disabled) {
+  opacity: 0.78;
+}
+.workspace-widget-icon:active:not(:disabled) {
+  transform: scale(0.96);
+}
+.workspace-widget-icon:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+}
+.workspace-widget-icon:disabled {
+  cursor: default;
+}
+.workspace-grid.is-rearranging .workspace-widget-icon {
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .workspace-widget-icon {
+    transition: none;
+  }
+}

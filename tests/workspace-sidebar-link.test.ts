@@ -49,7 +49,7 @@ describe('linked workspace routes', () => {
   });
 });
 
-describe('one-way workspace and sidebar linkage', () => {
+describe('workspace and sidebar linkage', () => {
   it('attaches the list for the blank draft, updates selection after save, then returns on home', async () => {
     const publish = vi.fn(async (_id: string, _params: Record<string, unknown>) => undefined);
     const controller = new WorkspaceSidebarLinkController(() => 'notes', publish);
@@ -83,14 +83,32 @@ describe('one-way workspace and sidebar linkage', () => {
     await controller.navigate(structuredClone(draft()));
     expect(publish).toHaveBeenCalledOnce();
   });
-  it('manual sidebar back ignores later workspace updates and returns until explicitly reattached', () => {
+  it('exposes the current return target and retires it when the sidebar goes back', () => {
     const gate = new SidebarLinkGate();
     expect(gate.accept(workspaceSidebarParams(draft(), 'attach'))).toBe('open');
+    expect(gate.target).toEqual({
+      token: 'link-one',
+      componentType: 'notes',
+      sourceInstanceId: 'default-notes',
+    });
+    gate.accept(workspaceSidebarParams(document('note-a'), 'update'));
+    expect(gate.target).toEqual({
+      token: 'link-one',
+      componentType: 'notes',
+      sourceInstanceId: 'default-notes',
+      selectedItemId: 'note-a',
+    });
     gate.detach();
+    expect(gate.target).toBeUndefined();
     expect(gate.accept(workspaceSidebarParams(document('note-a'), 'update'))).toBe('ignore');
     expect(gate.accept(workspaceSidebarParams(draft(), 'return'))).toBe('ignore');
     expect(gate.accept(workspaceSidebarParams(draft('again'), 'attach'))).toBe('open');
     expect(gate.linked).toBe(true);
+    expect(gate.target).toEqual({
+      token: 'again',
+      componentType: 'notes',
+      sourceInstanceId: 'default-notes',
+    });
   });
   it('does not let an older tab return or selection overwrite the current linked tab', () => {
     const gate = new SidebarLinkGate();

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Clock } from 'lucide-react';
 import { ComponentRegistry } from '../src/widget-system/registry';
+import { createWidgetSidebarRequest } from '../src/widget-system/sidebar';
 import type {
   AnySidebarProjection,
   ComponentModule,
@@ -30,23 +31,20 @@ function definition(type = 'clock'): WidgetDefinition<Config> {
     title: { 'zh-CN': type, en: type },
     icon: Clock,
     category: 'tools',
-    presets: [
+    sizes: [
       {
-        id: 'digital-3x1',
-        kind: 'wide',
-        title: { 'zh-CN': '简洁', en: 'Simple' },
+        id: '3x1',
         columns: 3,
         rows: 1,
       },
       {
-        id: 'detail-4x1',
-        kind: 'wide',
-        title: { 'zh-CN': '详细', en: 'Detail' },
+        id: '4x1',
         columns: 4,
         rows: 1,
       },
+      { id: 'compact', columns: 1, rows: 1 },
     ],
-    defaultPresetId: 'digital-3x1',
+    defaultSizeId: '3x1',
     defaultPlacement: { x: 2, y: 0 },
     multiplicity: { mode: 'multiple' },
     sidebar: { mode: 'none' },
@@ -76,7 +74,7 @@ function instance(instanceId: string, componentType = 'clock', zone = 'local'): 
   return {
     instanceId,
     componentType,
-    presetId: 'digital-3x1',
+    sizeId: '3x1',
     configVersion: 1,
     revision: 0,
     config: { zone },
@@ -85,6 +83,7 @@ function instance(instanceId: string, componentType = 'clock', zone = 'local'): 
 
 function state(instances: readonly WidgetInstance[]): WorkbenchState {
   return {
+    gridVersion: 2,
     revision: 3,
     instances,
     layout: instances.map((value, index) => ({
@@ -108,6 +107,43 @@ function projection(): AnySidebarProjection {
 }
 
 describe('component registry registration lifetimes', () => {
+  it('registers an interactive panel without a fake list projection and routes only the source reference', () => {
+    const registry = new ComponentRegistry();
+    const widget: WidgetDefinition<Config> = {
+      ...definition('math-panel'),
+      sidebar: { mode: 'view', viewId: 'math-panel' },
+    };
+    expect(() => registry.register({ id: 'math-panel', widget })).toThrow(/interactive sidebar/);
+    registry.register({
+      id: 'math-panel',
+      widget,
+      sidebar: {
+        id: 'math-panel',
+        title: widget.title,
+        icon: 'calculator',
+        load: async () => ({
+          id: 'math-panel',
+          title: 'Math',
+          icon: 'calculator',
+          mount() {},
+          unmount() {},
+          onActivate() {},
+          onDeactivate() {},
+        }),
+      },
+    });
+    expect(
+      createWidgetSidebarRequest(
+        registry,
+        state([instance('calculator-one', 'math-panel')]),
+        'calculator-one',
+      ),
+    ).toEqual({
+      viewId: 'math-panel',
+      params: { widget: { version: 1, sourceInstanceId: 'calculator-one' } },
+    });
+    expect(registry.get('math-panel')?.projections).toBeUndefined();
+  });
   it('notifies only actual registration changes and removes subscriptions', () => {
     const registry = new ComponentRegistry();
     const changed = vi.fn();
@@ -259,6 +295,131 @@ describe('component registry registration lifetimes', () => {
   });
 });
 
+describe('component registry size declarations', () => {
+  it('uses one View implementation for the base size and component-owned larger sizes', async () => {
+    const registry = new ComponentRegistry();
+    const sizes = [
+      { id: 'compact', columns: 1, rows: 1 },
+      { id: 'panel', columns: 4, rows: 5 },
+    ] as const;
+    registry.register(
+      moduleFor({
+        ...definition(),
+        sizes,
+        defaultSizeId: 'compact',
+        load: async () => ({ View }),
+      }),
+    );
+    expect(registry.resolve({ ...instance('icon'), sizeId: 'compact' })).toMatchObject({
+      status: 'ready',
+      size: sizes[0],
+    });
+    expect(registry.resolve({ ...instance('panel'), sizeId: 'panel' })).toMatchObject({
+      status: 'ready',
+      size: sizes[1],
+    });
+    expect(await registry.loadWidget('clock')).toEqual({ View });
+    for (const size of [{ id: 'too-wide', columns: 15, rows: 1 }]) {
+      expect(() =>
+        new ComponentRegistry().register(
+          moduleFor({ ...definition(), sizes: [size], defaultSizeId: size.id }),
+        ),
+      ).toThrow('Invalid component size');
+    }
+  });
+  it('requires the 1×1 base size without adding a second rendering contract', async () => {
+    const registry = new ComponentRegistry();
+    expect(() =>
+      registry.register(
+        moduleFor({
+          ...definition(),
+          sizes: [{ id: 'large', columns: 4, rows: 5 }],
+          defaultSizeId: 'large',
+        }),
+      ),
+    ).toThrow('1×1 base size');
+    registry.register(
+      moduleFor({
+        ...definition(),
+        sizes: [{ id: 'compact', columns: 1, rows: 1 }],
+        defaultSizeId: 'compact',
+      }),
+    );
+    expect(await registry.loadWidget('clock')).toEqual({ View });
+  });
+  it('rejects different size IDs with the same geometry within one component', () => {
+    const registry = new ComponentRegistry();
+    const widget = definition();
+    const size = widget.sizes[0];
+    expect(() =>
+      registry.register(moduleFor({ ...widget, sizes: [size, { ...size, id: 'another-size' }] })),
+    ).toThrow('Invalid component size');
+    expect(registry.get(widget.type)).toBeUndefined();
+  });
+
+  it.each([
+    [1, 2],
+    [3, 2],
+  ])('accepts a component-defined %i × %i size without a taxonomy or name', (columns, rows) => {
+    const registry = new ComponentRegistry();
+    const size = { id: `${columns}x${rows}`, columns, rows };
+    const widget: WidgetDefinition<Config> = {
+      ...definition('custom.reader'),
+      sizes: [{ id: 'compact', columns: 1, rows: 1 }, size],
+      defaultSizeId: size.id,
+    };
+    registry.register(moduleFor(widget));
+
+    const defaults = registry.getDefaultWorkbench();
+    expect(defaults.instances).toEqual([
+      {
+        instanceId: 'default-custom.reader',
+        componentType: widget.type,
+        sizeId: size.id,
+        configVersion: 1,
+        revision: 0,
+        config: { zone: 'local' },
+      },
+    ]);
+    expect(defaults.layout).toEqual([
+      { instanceId: 'default-custom.reader', x: 2, y: 0, width: columns, height: rows },
+    ]);
+    const validated = registry.validateWorkbench(defaults);
+    expect(registry.resolve(validated.instances[0]!)).toMatchObject({
+      status: 'ready',
+      size,
+      instance: { sizeId: size.id },
+    });
+  });
+
+  it('allows different components to reuse the same size geometry', () => {
+    const registry = new ComponentRegistry();
+    for (const [index, type] of ['reader.alpha', 'reader.beta'].entries()) {
+      registry.register(
+        moduleFor({
+          ...definition(type),
+          sizes: [
+            { id: 'compact', columns: 1, rows: 1 },
+            { id: '3x2', columns: 3, rows: 2 },
+          ],
+          defaultSizeId: '3x2',
+          defaultPlacement: { x: index * 3, y: 0 },
+        }),
+      );
+    }
+
+    const defaults = registry.validateWorkbench(registry.getDefaultWorkbench());
+    expect(defaults.layout.map(({ width, height }) => [width, height])).toEqual([
+      [3, 2],
+      [3, 2],
+    ]);
+    expect(defaults.instances.map((value) => registry.resolve(value).status)).toEqual([
+      'ready',
+      'ready',
+    ]);
+  });
+});
+
 describe('component registry workbench validation', () => {
   it('keeps multiple clocks separately identified and their configurations independently owned', () => {
     const registry = new ComponentRegistry();
@@ -291,12 +452,12 @@ describe('component registry workbench validation', () => {
     ).toThrow('上限');
   });
 
-  it('rejects an unsupported preset, version, invalid configuration and mismatched canonical dimensions', () => {
+  it('rejects an unsupported size, version, invalid configuration and mismatched canonical dimensions', () => {
     const registry = new ComponentRegistry();
     registry.register(moduleFor());
     expect(() =>
-      registry.validateWorkbench(state([{ ...instance('one'), presetId: 'unknown' }])),
-    ).toThrow(/Preset|规格/);
+      registry.validateWorkbench(state([{ ...instance('one'), sizeId: 'unknown' }])),
+    ).toThrow(/Size|尺寸/i);
     expect(() =>
       registry.validateWorkbench(state([{ ...instance('one'), configVersion: 2 }])),
     ).toThrow(/version|版本/);

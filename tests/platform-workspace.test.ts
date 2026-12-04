@@ -212,7 +212,7 @@ describe('workspace routes', () => {
       expect.objectContaining({
         type: 'tabvo:workspace-open',
         windowId: 7,
-        route: { kind: 'component', componentType: 'notes', itemId: 'note-1' },
+        hash: '#components/notes/note-1',
       }),
     );
     native.windows.getCurrent.mockResolvedValueOnce({ id: 8 });
@@ -220,14 +220,59 @@ describe('workspace routes', () => {
     expect(native.runtime.sendMessage).toHaveBeenLastCalledWith(
       expect.objectContaining({
         windowId: 8,
-        route: { kind: 'new-component', componentType: 'notes' },
+        hash: '#components/notes/new',
       }),
     );
     await openWorkspace({ kind: 'settings' });
     expect(native.runtime.sendMessage).toHaveBeenLastCalledWith(
-      expect.objectContaining({ route: { kind: 'settings' } }),
+      expect.objectContaining({ hash: '#settings' }),
     );
   });
+  it.each([
+    {
+      kind: 'component' as const,
+      componentType: 'notes',
+      itemId: 'note-123',
+      sidebarLink: { token: 'linked-note', sourceInstanceId: 'notes.instance-1' },
+    },
+    {
+      kind: 'new-component' as const,
+      componentType: 'notes',
+      sidebarLink: { token: 'linked-draft', sourceInstanceId: 'notes.instance-1' },
+    },
+  ])(
+    'opens a linked $kind through the real caller and background message boundary',
+    async (route) => {
+      const { api, addPage } = fixture();
+      addPage(1);
+      api.runtime.getContexts.mockResolvedValue([
+        { contextType: 'TAB', tabId: 1, windowId: 7, documentUrl: BASE, frameId: 0 },
+      ]);
+      const broker = createWorkspaceBroker(api, () => NOW);
+      native.runtime.sendMessage.mockImplementation(
+        (request: unknown) =>
+          new Promise((resolve) => {
+            // Chrome runtime messages cross a JSON serialization boundary.
+            const delivered: unknown = JSON.parse(JSON.stringify(request));
+            expect(delivered).not.toHaveProperty('route');
+            expect(delivered).toMatchObject({ hash: buildWorkspaceHash(route) });
+            expect(
+              broker.handleMessage(
+                delivered,
+                { id: 'tabvo', url: 'chrome-extension://tabvo/sidepanel.html' },
+                resolve,
+              ),
+            ).toBe(true);
+          }),
+      );
+
+      await expect(openWorkspace(route)).resolves.toBeUndefined();
+      const url = api.tabs.update.mock.calls[0]![1].url;
+      expect(url).toBe(`${BASE}${buildWorkspaceHash(route)}`);
+      expect(readWorkspaceRoute(new URL(url).hash)).toEqual(route);
+      expect(api.tabs.create).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('same-window workspace reuse', () => {
@@ -373,7 +418,7 @@ describe('same-window workspace reuse', () => {
       type: 'tabvo:workspace-open',
       requestId: 'request-1',
       windowId: 7,
-      route: { kind: 'settings' },
+      hash: '#settings',
     };
     expect(
       broker.handleMessage(request, { id: 'tabvo', url: 'https://example.com/' }, reply),
@@ -390,6 +435,60 @@ describe('same-window workspace reuse', () => {
     await vi.waitFor(() =>
       expect(reply).toHaveBeenCalledWith({ ok: true, requestId: 'request-1' }),
     );
+  });
+  it.each([
+    '#notes/note-1',
+    '#components/notes/../note-1',
+    '#components/notes/note-1?link=one&link=two',
+    '#components/notes/note-1?link=one&source=../bad',
+    '#components/notes/note-1?link=one&body=private',
+    '#components/notes/note-1?source=source-1',
+    '#components/notes/note-1?source=source-1&link=one',
+    '#components/notes/note-1?link=%6Fne',
+    '#settings?link=one',
+  ])('rejects invalid or noncanonical message hash %s without opening tabs', (hash) => {
+    const { api } = fixture();
+    const broker = createWorkspaceBroker(api, () => NOW);
+    const reply = vi.fn();
+    expect(
+      broker.handleMessage(
+        { type: 'tabvo:workspace-open', requestId: 'bad-route', windowId: 7, hash },
+        { id: 'tabvo', url: 'chrome-extension://tabvo/sidepanel.html' },
+        reply,
+      ),
+    ).toBeUndefined();
+    expect(reply).toHaveBeenCalledWith({
+      ok: false,
+      requestId: 'bad-route',
+      error: 'Invalid workspace route.',
+    });
+    expect(api.runtime.getContexts).not.toHaveBeenCalled();
+    expect(api.tabs.update).not.toHaveBeenCalled();
+    expect(api.tabs.create).not.toHaveBeenCalled();
+  });
+  it('rejects legacy route-object messages and payloads carrying both wire formats', () => {
+    const { api } = fixture();
+    const broker = createWorkspaceBroker(api, () => NOW);
+    const reply = vi.fn();
+    for (const payload of [
+      { route: { kind: 'settings' } },
+      { route: { kind: 'settings' }, hash: '#settings' },
+    ]) {
+      expect(
+        broker.handleMessage(
+          { type: 'tabvo:workspace-open', requestId: 'old-wire', windowId: 7, ...payload },
+          { id: 'tabvo', url: 'chrome-extension://tabvo/sidepanel.html' },
+          reply,
+        ),
+      ).toBeUndefined();
+      expect(reply).toHaveBeenLastCalledWith({
+        ok: false,
+        requestId: 'old-wire',
+        error: 'Invalid workspace request.',
+      });
+    }
+    expect(api.tabs.update).not.toHaveBeenCalled();
+    expect(api.tabs.create).not.toHaveBeenCalled();
   });
 });
 

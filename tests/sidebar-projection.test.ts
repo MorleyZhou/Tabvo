@@ -10,7 +10,7 @@ const second: Item = { id: 'second', title: 'Second', updatedAt: 2 };
 const instance: WidgetInstance = {
   instanceId: 'source',
   componentType: 'notes',
-  presetId: 'list-2x1',
+  sizeId: '2x1',
   configVersion: 1,
   revision: 1,
   config: { noteIds: ['first'] },

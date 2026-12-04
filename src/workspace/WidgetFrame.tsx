@@ -59,11 +59,11 @@ export function useWidgetCode(type: string) {
 export function WidgetFrame({
   instance,
   editing,
-  onPresetChange,
+  onSizeChange,
 }: {
   instance: WidgetInstance;
   editing: boolean;
-  onPresetChange: (presetId: string) => void;
+  onSizeChange: (sizeId: string) => Promise<void>;
 }) {
   const { snapshot } = useTabvo();
   const t = useT();
@@ -98,26 +98,21 @@ export function WidgetFrame({
     signal: controller.signal,
     updateConfig(next) {
       if (editing)
-        return Promise.reject(
-          new Error(t('请先完成布局编辑。', 'Finish editing the layout first.')),
-        );
+        return Promise.reject(new Error(t('请先放下组件。', 'Finish moving the widget first.')));
       return repository
         .updateWidgetConfig(instance.instanceId, next, instance.revision)
         .then(() => undefined);
     },
-    requestPreset(presetId) {
+    requestSize(sizeId) {
       try {
-        onPresetChange(presetId);
-        return Promise.resolve();
+        return onSizeChange(sizeId);
       } catch (error) {
         return Promise.reject(error);
       }
     },
     openSidebar(options) {
       if (editing || !snapshot?.settings.workbench)
-        return Promise.reject(
-          new Error(t('请先完成布局编辑。', 'Finish editing the layout first.')),
-        );
+        return Promise.reject(new Error(t('请先放下组件。', 'Finish moving the widget first.')));
       try {
         const request = createWidgetSidebarRequest(
           registry,
@@ -148,17 +143,21 @@ export function WidgetFrame({
   const View = code.View;
   return (
     <WidgetBoundary key={`${registry.versionOf(instance.componentType)}:${instance.instanceId}`}>
-      <View instance={resolved.instance} preset={resolved.preset} ctx={ctx} />
+      <View instance={resolved.instance} size={resolved.size} ctx={ctx} />
     </WidgetBoundary>
   );
 }
 
 export function WidgetSettingsDialog({
   instance,
-  close,
+  open,
+  onOpenChange,
+  onOpenChangeComplete,
 }: {
   instance: WidgetInstance;
-  close: () => void;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onOpenChangeComplete?: (open: boolean) => void;
 }) {
   const { registry, code, error } = useWidgetCode(instance.componentType);
   const t = useT();
@@ -170,10 +169,11 @@ export function WidgetSettingsDialog({
   const Settings = code?.Settings;
   return (
     <Modal
-      open
-      onOpenChange={(open) => {
-        if (!open && !saving.current) close();
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (nextOpen || !saving.current) onOpenChange(nextOpen);
       }}
+      onOpenChangeComplete={onOpenChangeComplete}
       title={
         resolved.status === 'ready'
           ? resolved.definition.title[language]
@@ -191,14 +191,14 @@ export function WidgetSettingsDialog({
           <Settings
             value={resolved.instance.config}
             onCancel={() => {
-              if (!saving.current) close();
+              if (!saving.current) onOpenChange(false);
             }}
             onSave={async (config) => {
               if (saving.current) return;
               saving.current = true;
               try {
                 await repository.updateWidgetConfig(base.instanceId, config, base.revision);
-                close();
+                onOpenChange(false);
               } finally {
                 saving.current = false;
               }

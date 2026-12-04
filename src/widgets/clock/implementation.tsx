@@ -10,9 +10,10 @@ import type {
   WidgetSettingsProps,
   WidgetViewProps,
 } from '../../widget-system/contract';
-import { useT } from '../../ui/store';
+import { useTabvo, useT } from '../../ui/store';
 import { parseClockConfig, type ClockConfig } from './config';
 import { getClockDisplay } from './format';
+import { filterClockTimeZones, getClockTimeZoneOptions } from './timezones';
 import './styles.css';
 
 function useInstant(active: boolean, signal?: AbortSignal) {
@@ -34,72 +35,119 @@ function useInstant(active: boolean, signal?: AbortSignal) {
 function ClockFace({
   instant,
   config,
-  detailed,
+  size,
   language,
   preview = false,
 }: {
   instant: Date;
   config: Readonly<ClockConfig>;
-  detailed: boolean;
+  size: WidgetViewProps<ClockConfig>['size'];
   language: WidgetHostContext<ClockConfig>['language'];
   preview?: boolean;
 }) {
+  const compact = size.id === '1x1';
+  const vertical = size.id === '1x2';
+  const detailed = size.id === '4x1';
   const display = getClockDisplay(instant, config, language, detailed);
+  if (size.id === 'compact') {
+    const showZone = config.timeZone !== 'local' || !!config.label;
+    const date = new Intl.DateTimeFormat(language === 'en' ? 'en-US' : 'zh-CN', {
+      timeZone: display.zoneId,
+      month: 'numeric',
+      day: 'numeric',
+    }).format(instant);
+    const description = [
+      config.label,
+      display.zoneLabel,
+      display.zoneName,
+      display.time,
+      display.dayPeriod,
+      display.date,
+      display.weekday,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    return (
+      <section
+        className={`tabvo-clock tabvo-clock-compact${preview ? ' tabvo-clock-preview' : ''}`}
+        data-size={size.id}
+        aria-label={description}
+        title={description}
+      >
+        <span className="tabvo-clock-compact-label">{config.label || display.zoneLabel}</span>
+        <div className="tabvo-clock-compact-time">
+          <time dateTime={instant.toISOString()}>{display.time}</time>
+          {display.dayPeriod && <small>{display.dayPeriod}</small>}
+        </div>
+        <span className="tabvo-clock-compact-date" data-has-zone={showZone || undefined}>
+          <span>{date}</span>
+          {showZone && <small>{display.zoneName}</small>}
+        </span>
+      </section>
+    );
+  }
   return (
     <section
       className={`tabvo-clock${preview ? ' tabvo-clock-preview' : ''}`}
       data-display={detailed ? 'detail' : 'digital'}
-      aria-label={config.label || (language === 'en' ? 'Date and time' : '日期时间')}
+      data-size={size.id}
+      data-labeled={!!config.label || undefined}
+      aria-label={[config.label, display.zoneLabel, display.zoneName].filter(Boolean).join(' · ')}
     >
-      {(config.label || detailed) && (
-        <div className="tabvo-clock-heading">
-          <span>{config.label || display.zoneLabel}</span>
-          {detailed && <small>{display.zoneName}</small>}
+      <div className="tabvo-clock-heading">
+        {config.label && <span className="tabvo-clock-label">{config.label}</span>}
+        <div className="tabvo-clock-zone" title={display.zoneId}>
+          <span>{display.zoneLabel}</span>
+          <small>{display.zoneName}</small>
         </div>
-      )}
+      </div>
       <div className="tabvo-clock-time">
-        <time dateTime={instant.toISOString()}>{display.time}</time>
+        <time dateTime={instant.toISOString()} aria-label={vertical ? display.time : undefined}>
+          {vertical ? (
+            <>
+              <span>{display.hour}</span>
+              <span className="tabvo-clock-colon">:</span>
+              <span>{display.minute}</span>
+            </>
+          ) : (
+            display.time
+          )}
+        </time>
         {display.dayPeriod && <span className="tabvo-clock-period">{display.dayPeriod}</span>}
       </div>
-      <p className="tabvo-clock-date">
-        {display.date}
-        <span> · </span>
-        {display.weekday}
-      </p>
+      {!compact && (
+        <p className="tabvo-clock-date">
+          <span>{display.date}</span>
+          <span className="tabvo-clock-date-separator"> · </span>
+          <span>{display.weekday}</span>
+        </p>
+      )}
     </section>
   );
 }
 
-export function View({ instance, preset, ctx }: WidgetViewProps<ClockConfig>) {
+export function View({ instance, size, ctx }: WidgetViewProps<ClockConfig>) {
   const instant = useInstant(ctx.visibility === 'active', ctx.signal);
   return (
-    <ClockFace
-      instant={instant}
-      config={instance.config}
-      detailed={preset.id === 'detail-4x1'}
-      language={ctx.language}
-    />
+    <ClockFace instant={instant} config={instance.config} size={size} language={ctx.language} />
   );
 }
 
-export function Preview({ instance, preset, language }: WidgetPreviewProps<ClockConfig>) {
-  const instant = useInstant(true);
+export function Preview({ instance, size, language }: WidgetPreviewProps<ClockConfig>) {
+  const [instant] = useState(() => new Date());
   return (
-    <ClockFace
-      instant={instant}
-      config={instance.config}
-      detailed={preset.id === 'detail-4x1'}
-      language={language}
-      preview
-    />
+    <ClockFace instant={instant} config={instance.config} size={size} language={language} preview />
   );
 }
 
 export function Settings({ value, onSave, onCancel }: WidgetSettingsProps<ClockConfig>) {
   const t = useT();
+  const { snapshot } = useTabvo();
+  const language = snapshot?.settings.language ?? 'zh-CN';
   const id = useId();
   const [initial] = useState(() => ({ ...value }));
   const [error, setError] = useState('');
+  const [zoneQuery, setZoneQuery] = useState('');
   const form = useForm({
     defaultValues: initial,
     onSubmit: async ({ value }) => {
@@ -115,15 +163,11 @@ export function Settings({ value, onSave, onCancel }: WidgetSettingsProps<ClockC
       }
     },
   });
-  const zones = useMemo(() => {
-    const available =
-      typeof Intl.supportedValuesOf === 'function'
-        ? Intl.supportedValuesOf('timeZone')
-        : ['Asia/Shanghai', 'Asia/Tokyo', 'Europe/London', 'America/New_York'];
-    return [
-      ...new Set(['UTC', value.timeZone, ...available].filter((zone) => zone !== 'local')),
-    ].sort();
-  }, [value.timeZone]);
+  const zones = useMemo(
+    () => getClockTimeZoneOptions(language, value.timeZone),
+    [language, value.timeZone],
+  );
+  const filteredZones = useMemo(() => filterClockTimeZones(zones, zoneQuery), [zones, zoneQuery]);
   return (
     <form
       className="tabvo-clock-settings"
@@ -182,37 +226,70 @@ export function Settings({ value, onSave, onCancel }: WidgetSettingsProps<ClockC
                 },
               }}
             >
-              {(field) => (
-                <div className="field">
-                  <Label htmlFor={`${id}-zone`}>{t('时区', 'Time zone')}</Label>
-                  <NativeSelect
-                    className="w-full"
-                    id={`${id}-zone`}
-                    value={field.state.value}
-                    onBlur={field.handleBlur}
-                    onChange={(event) => field.handleChange(event.target.value)}
-                    disabled={saving}
-                    aria-invalid={field.state.meta.errors.length > 0}
-                    aria-describedby={
-                      field.state.meta.errors.length ? `${id}-zone-error` : undefined
-                    }
-                  >
-                    <NativeSelectOption value="local">
-                      {t('本地（设备时区）', 'Local (device time zone)')}
-                    </NativeSelectOption>
-                    {zones.map((zone) => (
-                      <NativeSelectOption value={zone} key={zone}>
-                        {zone.replaceAll('_', ' ')}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                  {!!field.state.meta.errors.length && (
-                    <p id={`${id}-zone-error`} className="tabvo-clock-settings-error" role="alert">
-                      {field.state.meta.errors.join(' ')}
+              {(field) => {
+                const selected = zones.find((zone) => zone.value === field.state.value)!;
+                const selectedMatches = filteredZones.some((zone) => zone.value === selected.value);
+                const choices = selectedMatches ? filteredZones : [selected, ...filteredZones];
+                return (
+                  <div className="field">
+                    <Label htmlFor={`${id}-zone`}>{t('时区', 'Time zone')}</Label>
+                    <Input
+                      type="search"
+                      value={zoneQuery}
+                      onChange={(event) => setZoneQuery(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' && !event.nativeEvent.isComposing)
+                          event.preventDefault();
+                      }}
+                      disabled={saving}
+                      placeholder={t('搜索城市或时区…', 'Search cities or time zones…')}
+                      aria-label={t('搜索城市或时区', 'Search cities or time zones')}
+                      aria-controls={`${id}-zone`}
+                    />
+                    <NativeSelect
+                      className="w-full"
+                      id={`${id}-zone`}
+                      value={field.state.value}
+                      onBlur={field.handleBlur}
+                      onChange={(event) => {
+                        field.handleChange(event.target.value);
+                        setZoneQuery('');
+                      }}
+                      disabled={saving}
+                      aria-invalid={field.state.meta.errors.length > 0}
+                      aria-describedby={
+                        field.state.meta.errors.length ? `${id}-zone-error` : undefined
+                      }
+                    >
+                      {choices.map((zone) => (
+                        <NativeSelectOption value={zone.value} key={zone.value}>
+                          {zone.label}
+                          {!selectedMatches && zone.value === selected.value
+                            ? t('（当前）', ' (current)')
+                            : ''}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                    <p className="tabvo-clock-settings-hint" role="status">
+                      {filteredZones.length
+                        ? t('仅更改这个时钟的时区。', 'Changes only this clock’s time zone.')
+                        : t(
+                            '没有匹配的城市或时区，已保留当前选择。',
+                            'No matching time zones. Your current selection is kept.',
+                          )}
                     </p>
-                  )}
-                </div>
-              )}
+                    {!!field.state.meta.errors.length && (
+                      <p
+                        id={`${id}-zone-error`}
+                        className="tabvo-clock-settings-error"
+                        role="alert"
+                      >
+                        {field.state.meta.errors.join(' ')}
+                      </p>
+                    )}
+                  </div>
+                );
+              }}
             </form.Field>
             <form.Field
               name="hourCycle"

@@ -1,21 +1,19 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useForm } from '@tanstack/react-form';
-import { ArrowLeft, Notebook, Save } from 'lucide-react';
+import { Save } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
-import { Textarea } from '../../components/ui/textarea';
 import type { Note } from '../../data/types';
 import { repository, useT } from '../../ui/store';
 import { parseNotesConfig } from './config';
+import { NoteContent } from './NoteContent';
 import './note-document.css';
 
 export function DraftPage({
-  back,
   onCreated,
   sourceInstanceId,
 }: {
-  back: () => void;
   onCreated: (note: Note) => void;
   sourceInstanceId?: string;
 }) {
@@ -33,10 +31,11 @@ export function DraftPage({
     };
   }, [sourceInstanceId]);
   const [error, setError] = useState('');
+  const [contentValid, setContentValid] = useState(true);
   const form = useForm({
     defaultValues: { title: '', body: '' },
     onSubmit: async ({ value }) => {
-      if (pending.current || !alive.current) return;
+      if (pending.current || !alive.current || !contentValid) return;
       const generation = lifecycle.current;
       const isCurrent = () => alive.current && lifecycle.current === generation;
       pending.current = true;
@@ -82,23 +81,10 @@ export function DraftPage({
           {(saving) => (
             <>
               <nav className="document-navigation" aria-label={t('便笺导航', 'Note navigation')}>
-                <Button
-                  variant="ghost"
-                  type="button"
-                  className="text-button note-document-back h-8 gap-2 px-0 text-[13px] font-bold"
-                  aria-label={t('返回工作台', 'Back to workspace')}
-                  disabled={saving}
-                  onClick={() => {
-                    if (!pending.current && !form.state.isSubmitting) back();
-                  }}
-                >
-                  <ArrowLeft size={16} />
-                  {t('返回工作台', 'Back to workspace')}
-                </Button>
                 <div className="document-actions">
                   <Button
                     type="button"
-                    disabled={saving}
+                    disabled={saving || !contentValid}
                     onClick={() => {
                       if (!pending.current && !form.state.isSubmitting) void form.handleSubmit();
                     }}
@@ -110,10 +96,6 @@ export function DraftPage({
               </nav>
               <article className="document-paper note-document-paper document-editing">
                 <header className="note-document-header">
-                  <div className="document-label">
-                    <Notebook size={16} />
-                    <span>{t('新建便笺', 'New note')}</span>
-                  </div>
                   <form.Field
                     name="title"
                     validators={{
@@ -159,20 +141,17 @@ export function DraftPage({
                 <hr className="document-divider" />
                 <form.Field name="body">
                   {(field) => (
-                    <>
-                      <Label className="sr-only" htmlFor={`${id}-body`}>
-                        {t('便笺正文', 'Note body')}
-                      </Label>
-                      <Textarea
-                        id={`${id}-body`}
-                        className="note-body focus-visible:ring-0"
-                        placeholder={t('从一个想法开始…', 'Start with a thought…')}
-                        value={field.state.value}
-                        disabled={saving}
-                        onChange={(event) => field.handleChange(event.target.value)}
-                        onBlur={field.handleBlur}
-                      />
-                    </>
+                    <NoteContent
+                      documentId={id}
+                      value={field.state.value}
+                      editable
+                      disabled={saving}
+                      onValidityChange={setContentValid}
+                      onChange={(body) => field.handleChange(body)}
+                      onSave={() => {
+                        if (!pending.current && !form.state.isSubmitting) void form.handleSubmit();
+                      }}
+                    />
                   )}
                 </form.Field>
                 <div

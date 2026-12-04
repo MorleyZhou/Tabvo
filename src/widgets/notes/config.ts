@@ -1,32 +1,27 @@
-import type { WidgetInstance, WidgetPreset, WidgetText } from '../../widget-system/contract';
+import type { WidgetInstance, WidgetSize, WidgetText } from '../../widget-system/contract';
 
 export const NOTES_TYPE = 'notes';
 export const NOTES_VIEW_ID = 'notes';
 export const NOTES_PROJECTION_ID = 'notes.list';
 export const notesTitle = { 'zh-CN': '便笺', en: 'Notes' } as const satisfies WidgetText;
-export const notesPresets = [
+export const notesSizes = [
+  { id: 'compact', columns: 1, rows: 1 },
   {
-    id: 'compact-1x1',
-    kind: 'small',
-    title: { 'zh-CN': '简洁', en: 'Compact' },
-    columns: 1,
-    rows: 1,
-  },
-  {
-    id: 'list-2x1',
-    kind: 'medium',
-    title: { 'zh-CN': '列表', en: 'List' },
-    columns: 2,
-    rows: 1,
-  },
-  {
-    id: 'detail-2x2',
-    kind: 'large',
-    title: { 'zh-CN': '详细', en: 'Detail' },
+    id: '1x1',
     columns: 2,
     rows: 2,
   },
-] as const satisfies readonly [WidgetPreset, ...WidgetPreset[]];
+  {
+    id: '2x1',
+    columns: 4,
+    rows: 2,
+  },
+  {
+    id: '2x2',
+    columns: 4,
+    rows: 4,
+  },
+] as const satisfies readonly [WidgetSize, ...WidgetSize[]];
 
 /** An empty selection follows all notes; a nonempty selection stays explicit. */
 export interface NotesConfig {
@@ -103,7 +98,7 @@ export function resolveNotesSidebarSource(
     return { status: 'invalid', reason: 'missing' };
   if (
     instance.configVersion !== notesConfig.version ||
-    !notesPresets.some((preset) => preset.id === instance.presetId)
+    !notesSizes.some((size) => size.id === instance.sizeId)
   )
     return { status: 'invalid', reason: 'config' };
   try {

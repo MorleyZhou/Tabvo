@@ -15,7 +15,7 @@ const widget = (
 ): WidgetInstance => ({
   instanceId,
   componentType,
-  presetId: 'wide',
+  sizeId: '3x1',
   configVersion: 1,
   revision: 0,
   config,
@@ -28,6 +28,7 @@ const placement = (instanceId: string, x = 0, y = 0, width = 3, height = 1): Wid
   height,
 });
 const defaults = (): WorkbenchState => ({
+  gridVersion: 2,
   revision: 0,
   instances: [widget('default-clock')],
   layout: [placement('default-clock', 2)],
@@ -41,11 +42,11 @@ function validateCatalog(state: WorkbenchState): WorkbenchState {
     if (item.componentType !== 'clock' && item.componentType !== 'notes') continue;
     const cells = state.layout.find((value) => value.instanceId === item.instanceId)!;
     if (
-      !['wide', 'large'].includes(item.presetId) ||
-      cells.width !== (item.presetId === 'wide' ? 3 : 2) ||
-      cells.height !== (item.presetId === 'wide' ? 1 : 2)
+      !['3x1', '2x2'].includes(item.sizeId) ||
+      cells.width !== (item.sizeId === '3x1' ? 3 : 2) ||
+      cells.height !== (item.sizeId === '3x1' ? 1 : 2)
     )
-      throw new DataError('preset dimensions do not match', 'WIDGET_PRESET');
+      throw new DataError('size dimensions do not match', 'WIDGET_SIZE');
     if (
       item.componentType === 'clock' &&
       typeof (item.config as { timeZone?: unknown })?.timeZone !== 'string'
@@ -132,10 +133,20 @@ describe('encrypted component instances and placements', () => {
     const repository = createRepository(name, { defaultWorkbench: factory });
     expect((await repository.initialize()).settings.workbench).toEqual(defaults());
     await repository.removeWidget('default-clock', 0);
-    expect(await workbench(repository)).toEqual({ revision: 1, instances: [], layout: [] });
+    expect(await workbench(repository)).toEqual({
+      gridVersion: 2,
+      revision: 1,
+      instances: [],
+      layout: [],
+    });
     await repository.close();
     const reopened = createRepository(name, { defaultWorkbench: factory });
-    expect(await workbench(reopened)).toEqual({ revision: 1, instances: [], layout: [] });
+    expect(await workbench(reopened)).toEqual({
+      gridVersion: 2,
+      revision: 1,
+      instances: [],
+      layout: [],
+    });
     expect(factory).toHaveBeenCalledTimes(1);
     expect(Object.hasOwn((await reopened.readSnapshot()).settings, 'workbenchLayout')).toBe(false);
   });
@@ -162,7 +173,7 @@ describe('encrypted component instances and placements', () => {
     expect(state.layout[2]).toEqual(placement('missing-1', 6, 4, 1));
   });
 
-  it('uses injected multiplicity/config/preset validation and never partially writes a rejected creation', async () => {
+  it('uses injected multiplicity/config/size validation and never partially writes a rejected creation', async () => {
     const name = `tabvo-invalid-create-${crypto.randomUUID()}`;
     const repository = createRepository(name);
     await repository.createWidget(widget('notes-1', 'notes', {}), placement('notes-1', 0, 2));
@@ -184,7 +195,7 @@ describe('encrypted component instances and placements', () => {
     expect(await storedState(name)).toEqual(stored);
   });
 
-  it('checks instance revisions for config, preset and removal and changes preset/cells atomically', async () => {
+  it('checks instance revisions for config, size and removal and changes size/cells atomically', async () => {
     const repository = createRepository();
     expect(
       await repository.updateWidgetConfig('default-clock', { timeZone: 'UTC' }, 0),
@@ -194,9 +205,9 @@ describe('encrypted component instances and placements', () => {
       code: 'WIDGET_REVISION',
     });
     await expect(
-      repository.changeWidgetPreset(
+      repository.changeWidgetSize(
         'default-clock',
-        'large',
+        '2x2',
         placement('default-clock', 0, 2, 2, 2),
         0,
       ),
@@ -205,20 +216,25 @@ describe('encrypted component instances and placements', () => {
       repository.updateWidgetConfig('default-clock', { timeZone: 'Asia/Tokyo' }, 0),
     ).rejects.toMatchObject({ code: 'WIDGET_REVISION' });
     await expect(
-      repository.changeWidgetPreset('default-clock', 'large', placement('default-clock', 0, 2), 1),
-    ).rejects.toMatchObject({ code: 'WIDGET_PRESET' });
+      repository.changeWidgetSize('default-clock', '2x2', placement('default-clock', 0, 2), 1),
+    ).rejects.toMatchObject({ code: 'WIDGET_SIZE' });
     expect(await workbench(repository)).toEqual(state);
     expect(
-      await repository.changeWidgetPreset(
+      await repository.changeWidgetSize(
         'default-clock',
-        'large',
+        '2x2',
         placement('default-clock', 0, 2, 2, 2),
         1,
       ),
-    ).toMatchObject({ revision: 2, presetId: 'large', config: { timeZone: 'UTC' } });
+    ).toMatchObject({ revision: 2, sizeId: '2x2', config: { timeZone: 'UTC' } });
     expect((await workbench(repository)).layout).toEqual([placement('default-clock', 0, 2, 2, 2)]);
     await repository.removeWidget('default-clock', 2);
-    expect(await workbench(repository)).toEqual({ revision: 3, instances: [], layout: [] });
+    expect(await workbench(repository)).toEqual({
+      gridVersion: 2,
+      revision: 3,
+      instances: [],
+      layout: [],
+    });
   });
 
   it('finishes a complete draft atomically and derives all revisions instead of trusting caller values', async () => {
@@ -228,7 +244,7 @@ describe('encrypted component instances and placements', () => {
     const draft: WorkbenchState = {
       revision: 999,
       instances: [
-        { ...before.instances[0]!, presetId: 'large', config: { timeZone: 'UTC' }, revision: 888 },
+        { ...before.instances[0]!, sizeId: '2x2', config: { timeZone: 'UTC' }, revision: 888 },
         { ...widget('new-clock'), revision: 777 },
       ],
       layout: [placement('default-clock', 0, 0, 2, 2), placement('new-clock', 3, 0)],
@@ -260,7 +276,7 @@ describe('encrypted component instances and placements', () => {
     ['orphan cells', (state) => ({ ...state, layout: [placement('missing')] })],
     ['missing cells', (state) => ({ ...state, layout: [] })],
     ['fractional cells', (state) => ({ ...state, layout: [placement('default-clock', 0.5)] })],
-    ['outside grid', (state) => ({ ...state, layout: [placement('default-clock', 6)] })],
+    ['outside grid', (state) => ({ ...state, layout: [placement('default-clock', 13)] })],
     ['non-finite cells', (state) => ({ ...state, layout: [placement('default-clock', NaN)] })],
     [
       'duplicate instances',
@@ -345,7 +361,12 @@ describe('workbench cross-page concurrency', () => {
       released.resolve();
     }
     await expect(saving).rejects.toMatchObject({ code: 'WORKBENCH_LAYOUT' });
-    expect(await workbench(repository)).toEqual({ revision: 1, instances: [], layout: [] });
+    expect(await workbench(repository)).toEqual({
+      gridVersion: 2,
+      revision: 1,
+      instances: [],
+      layout: [],
+    });
     expect(await storedState(name)).toEqual(stored);
   });
 

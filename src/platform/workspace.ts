@@ -300,7 +300,7 @@ export function registerWorkspacePage(
 
 /** No user gesture API is involved; the caller's window is read afresh on each click. */
 export async function openWorkspace(route: WorkspaceRoute = { kind: 'home' }): Promise<void> {
-  buildWorkspaceHash(route);
+  const hash = buildWorkspaceHash(route);
   const current = await browser.windows.getCurrent();
   if (!isId(current.id)) throw new Error('Cannot determine this browser window.');
   const requestId = crypto.randomUUID();
@@ -308,7 +308,7 @@ export async function openWorkspace(route: WorkspaceRoute = { kind: 'home' }): P
     type: 'tabvo:workspace-open',
     requestId,
     windowId: current.id,
-    route,
+    hash,
   })) as { ok?: boolean; requestId?: string; error?: string } | undefined;
   if (!response || response.requestId !== requestId || response.ok !== true) {
     throw new Error(response?.error || 'The Tabvo workspace could not be opened.');
@@ -490,7 +490,7 @@ export function createWorkspaceBroker(api: WorkspaceApi = nativeApi(), now = Dat
       (message as { type?: string }).type !== 'tabvo:workspace-open'
     )
       return;
-    const request = message as { requestId?: string; route?: WorkspaceRoute; windowId?: number };
+    const request = message as { requestId?: string; hash?: unknown; windowId?: number };
     const reply = (response: unknown) => {
       try {
         sendResponse(response);
@@ -505,11 +505,16 @@ export function createWorkspaceBroker(api: WorkspaceApi = nativeApi(), now = Dat
         typeof request.requestId !== 'string' ||
         !/^[\w-]{1,100}$/.test(request.requestId) ||
         !isId(request.windowId) ||
-        !request.route
+        typeof request.hash !== 'string' ||
+        Object.keys(request).some((key) => !['type', 'requestId', 'windowId', 'hash'].includes(key))
       )
         throw new Error('Invalid workspace request.');
-      buildWorkspaceHash(request.route);
-      void open(request.route, request.windowId).then(
+      // The URL codec is the sole wire format. Parsing constructs a fresh typed
+      // route, and the round-trip rejects malformed, ambiguous or extra params.
+      const route = readWorkspaceRoute(request.hash);
+      if (request.hash.length > 512 || buildWorkspaceHash(route) !== request.hash)
+        throw new Error('Invalid workspace route.');
+      void open(route, request.windowId).then(
         () => reply({ ok: true, requestId: request.requestId }),
         (error: unknown) =>
           reply({

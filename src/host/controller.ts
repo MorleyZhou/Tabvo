@@ -42,6 +42,7 @@ export class ViewRegistry {
 export class SidebarController {
   private stack: SidebarEntry[] = [];
   private active: SidebarComponent | null = null;
+  private activeGeneration = 0;
   private current: SidebarEntry | null = null;
   private pending: SidebarEntry | null = null;
   private queue: Promise<void> = Promise.resolve();
@@ -120,6 +121,43 @@ export class SidebarController {
           return;
         }
         const generation = this.registry.versionOf(target.id);
+        if (
+          this.active &&
+          this.current?.id === target.id &&
+          this.activeGeneration === generation &&
+          this.registered(target.id, generation)
+        ) {
+          await this.inLifecycle(async () => {
+            if (!this.isCurrent(epoch)) return;
+            if (!this.registered(target.id, generation)) {
+              this.current = null;
+              await this.cleanup();
+              throw new Error(`View was unplugged before activation: ${target.id}`);
+            }
+            const view = this.active!;
+            try {
+              // Parameter navigation keeps the mounted root and its local UI state.
+              await view.onActivate(target.params);
+            } catch (error) {
+              // A parameter error leaves the last successful entry available for retry.
+              if (!this.isCurrent(epoch) || !this.registered(target.id, generation)) {
+                this.current = null;
+                await this.cleanup();
+              }
+              throw error;
+            }
+            if (!this.isCurrent(epoch) || !this.registered(target.id, generation)) {
+              this.current = null;
+              await this.cleanup();
+              return;
+            }
+            if (reset) this.stack = [];
+            else if (back) this.stack = this.stack.slice(0, Math.max(0, backIndex));
+            this.current = target;
+            this.onChange(view);
+          });
+          return;
+        }
         // A failed loader keeps the current view and its return stack intact.
         const view = await this.registry.load(target.id);
         if (!this.isCurrent(epoch)) return;
@@ -138,6 +176,7 @@ export class SidebarController {
           if (!this.registered(target.id, generation))
             throw new Error(`View was unplugged before mounting: ${target.id}`);
           this.active = view;
+          this.activeGeneration = generation;
           try {
             await view.mount(this.container, this.ctx);
             if (!this.isCurrent(epoch) || !this.registered(target.id, generation)) {
@@ -170,6 +209,7 @@ export class SidebarController {
   private async cleanup(): Promise<void> {
     const view = this.active;
     this.active = null;
+    this.activeGeneration = 0;
     if (!view) return;
     try {
       await view.onDeactivate();

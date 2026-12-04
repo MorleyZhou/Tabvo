@@ -1,4 +1,5 @@
 .tabvo-clock {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -10,22 +11,88 @@
   color: var(--ink, #1f2430);
   text-align: center;
 }
+.tabvo-clock-compact {
+  gap: 1px;
+  padding: 2px;
+  border-radius: 12px;
+  background: var(--card);
+}
+.tabvo-clock-compact-label,
+.tabvo-clock-compact-date {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: clamp(8px, 15cqw, 11px);
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tabvo-clock-compact-time {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 2px;
+  max-width: 100%;
+  white-space: nowrap;
+}
+.tabvo-clock-compact-time time {
+  font-size: clamp(12px, 32cqw, 24px);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.8px;
+  line-height: 1.1;
+}
+.tabvo-clock-compact-time small {
+  font-size: clamp(7px, 12cqw, 9px);
+  line-height: 1;
+}
+.tabvo-clock-compact-date {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 3px;
+  min-width: 0;
+  font-size: clamp(8px, 13cqw, 10px);
+}
+.tabvo-clock-compact-date > small {
+  flex-shrink: 0;
+  font-size: inherit;
+}
+@container (max-width: 72px) {
+  .tabvo-clock-compact-date[data-has-zone] > span {
+    display: none;
+  }
+}
 .tabvo-clock-heading {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 0;
   max-width: 100%;
   margin-bottom: 3px;
   color: var(--muted-foreground, #6b6f7a);
   font-size: 12px;
   line-height: 18px;
 }
-.tabvo-clock-heading > span {
+.tabvo-clock-label,
+.tabvo-clock-zone > span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.tabvo-clock-label {
+  max-width: 100%;
+  font-size: 11px;
+  line-height: 15px;
+}
+.tabvo-clock-zone {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 6px;
+  max-width: 100%;
 }
 .tabvo-clock-heading small {
   flex-shrink: 0;
@@ -46,6 +113,12 @@
   line-height: 60px;
   white-space: nowrap;
 }
+.tabvo-clock:is([data-size='3x1'], [data-size='4x1'])[data-labeled='true']:not(.tabvo-clock-preview)
+  .tabvo-clock-time
+  > time {
+  font-size: clamp(32px, 4vw, 48px);
+  line-height: 54px;
+}
 .tabvo-clock-period {
   flex-shrink: 0;
   font-size: 14px;
@@ -57,6 +130,92 @@
   font-size: 14px;
   line-height: 20px;
   white-space: nowrap;
+}
+.tabvo-clock[data-size='1x1'] {
+  padding: 4px 2px;
+}
+.tabvo-clock:is([data-size='1x1'], [data-size='1x2']) .tabvo-clock-zone {
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+}
+.tabvo-clock:is([data-size='1x1'], [data-size='1x2']) .tabvo-clock-zone > span {
+  max-width: 100%;
+  font-size: 11px;
+  line-height: 16px;
+}
+.tabvo-clock:is([data-size='1x1'], [data-size='1x2']) .tabvo-clock-zone small {
+  font-size: 10px;
+  line-height: 14px;
+}
+.tabvo-clock[data-size='1x1'] .tabvo-clock-heading {
+  margin-bottom: 2px;
+}
+.tabvo-clock[data-size='1x1'] .tabvo-clock-label {
+  line-height: 14px;
+}
+.tabvo-clock:is([data-size='1x1'], [data-size='1x2']) .tabvo-clock-time {
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+}
+.tabvo-clock[data-size='1x1'] .tabvo-clock-time > time {
+  font-size: clamp(26px, 30cqw, 36px);
+  line-height: 42px;
+  letter-spacing: -1.4px;
+}
+.tabvo-clock[data-size='1x1'] .tabvo-clock-period {
+  font-size: 10px;
+  line-height: 12px;
+}
+.tabvo-clock[data-size='1x2'] {
+  padding: 8px 4px;
+}
+.tabvo-clock[data-size='1x2'] .tabvo-clock-heading {
+  margin-bottom: 8px;
+}
+.tabvo-clock[data-size='1x2'] .tabvo-clock-time {
+  gap: 4px;
+}
+.tabvo-clock[data-size='1x2'] .tabvo-clock-time > time {
+  display: flex;
+  flex-direction: column;
+  font-size: clamp(36px, 36cqw, 52px);
+  line-height: 1;
+  letter-spacing: -1.4px;
+}
+.tabvo-clock-colon {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.tabvo-clock[data-size='1x2'] .tabvo-clock-period {
+  font-size: 11px;
+  line-height: 14px;
+}
+.tabvo-clock[data-size='1x2'] .tabvo-clock-date {
+  display: flex;
+  flex-direction: column;
+  margin-top: 10px;
+  font-size: 11px;
+  line-height: 16px;
+}
+.tabvo-clock[data-size='1x2'] .tabvo-clock-date-separator {
+  display: none;
+}
+.tabvo-clock[data-size='2x2'] {
+  padding: 12px 8px;
+  gap: 4px;
+}
+.tabvo-clock[data-size='2x2'] .tabvo-clock-time > time {
+  font-size: clamp(42px, 24cqw, 72px);
+  line-height: 1.16;
+}
+.tabvo-clock[data-size='2x2'] .tabvo-clock-date {
+  margin-top: 8px;
 }
 .tabvo-clock-preview .tabvo-clock-time > time {
   font-size: 34px;
@@ -74,6 +233,46 @@
 }
 .tabvo-clock-preview .tabvo-clock-heading small {
   font-size: 9px;
+}
+.tabvo-clock-preview .tabvo-clock-label {
+  font-size: 9px;
+  line-height: 12px;
+}
+.tabvo-clock-preview[data-size='1x1'] .tabvo-clock-time > time {
+  font-size: 28px;
+  line-height: 34px;
+}
+.tabvo-clock-preview[data-size='1x2'] {
+  padding: 4px;
+}
+.tabvo-clock-preview[data-size='1x2'] .tabvo-clock-heading {
+  margin-bottom: 2px;
+}
+.tabvo-clock-preview:is([data-size='1x1'], [data-size='1x2']) .tabvo-clock-zone > span,
+.tabvo-clock-preview:is([data-size='1x1'], [data-size='1x2']) .tabvo-clock-zone small {
+  font-size: 9px;
+  line-height: 12px;
+}
+.tabvo-clock-preview[data-size='1x2'] .tabvo-clock-time {
+  gap: 0;
+}
+.tabvo-clock-preview[data-size='1x2'] .tabvo-clock-time > time {
+  font-size: 24px;
+  line-height: 26px;
+}
+.tabvo-clock-preview[data-size='1x2'] .tabvo-clock-date {
+  display: none;
+}
+.tabvo-clock-preview[data-size='2x2'] {
+  gap: 0;
+  padding: 4px;
+}
+.tabvo-clock-preview[data-size='2x2'] .tabvo-clock-time > time {
+  font-size: 42px;
+  line-height: 48px;
+}
+.tabvo-clock-preview[data-size='2x2'] .tabvo-clock-date {
+  margin-top: 4px;
 }
 .tabvo-clock-settings {
   display: grid;
@@ -102,6 +301,12 @@
   margin: 0;
   color: var(--destructive);
   font-size: 12px;
+}
+.tabvo-clock-settings-hint {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 16px;
 }
 .tabvo-clock-settings-actions {
   display: flex;

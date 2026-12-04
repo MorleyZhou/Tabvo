@@ -1,0 +1,115 @@
+:root {
+  --motion-duration-fast: 140ms;
+  --motion-duration-base: 200ms;
+  --motion-duration-slow: 280ms;
+  --motion-ease-standard: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --motion-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+}
+
+@layer components {
+  .motion-backdrop {
+    opacity: 1;
+    transition: opacity var(--motion-duration-base) var(--motion-ease-standard);
+  }
+
+  .motion-dialog {
+    opacity: 1;
+    scale: 1;
+    transform-origin: center;
+    transition:
+      opacity var(--motion-duration-base) var(--motion-ease-standard),
+      scale var(--motion-duration-base) var(--motion-ease-standard);
+  }
+
+  .motion-popup {
+    --motion-popup-x: 0px;
+    --motion-popup-y: -4px;
+    opacity: 1;
+    scale: 1;
+    translate: 0 0;
+    transform-origin: var(--transform-origin);
+    transition:
+      opacity var(--motion-duration-fast) var(--motion-ease-standard),
+      scale var(--motion-duration-fast) var(--motion-ease-standard),
+      translate var(--motion-duration-fast) var(--motion-ease-standard);
+  }
+
+  .motion-popup[data-side='top'] {
+    --motion-popup-y: 4px;
+  }
+
+  .motion-popup:is([data-side='left'], [data-side='inline-start']) {
+    --motion-popup-x: 4px;
+    --motion-popup-y: 0px;
+  }
+
+  .motion-popup:is([data-side='right'], [data-side='inline-end']) {
+    --motion-popup-x: -4px;
+    --motion-popup-y: 0px;
+  }
+
+  .motion-popup[data-side='inline-start']:dir(rtl) {
+    --motion-popup-x: -4px;
+  }
+
+  .motion-popup[data-side='inline-end']:dir(rtl) {
+    --motion-popup-x: 4px;
+  }
+
+  .motion-backdrop:is([data-starting-style], [data-ending-style]),
+  .motion-dialog:is([data-starting-style], [data-ending-style]),
+  .motion-popup:is([data-starting-style], [data-ending-style]) {
+    opacity: 0;
+  }
+
+  .motion-dialog:is([data-starting-style], [data-ending-style]),
+  .motion-popup:is([data-starting-style], [data-ending-style]) {
+    scale: 0.98;
+  }
+
+  .motion-popup:is([data-starting-style], [data-ending-style]) {
+    translate: var(--motion-popup-x) var(--motion-popup-y);
+  }
+
+  .motion-backdrop[data-ending-style],
+  .motion-dialog[data-ending-style],
+  .motion-popup[data-ending-style] {
+    transition-duration: var(--motion-duration-fast);
+    transition-timing-function: var(--motion-ease-exit);
+  }
+
+  .motion-popup[data-instant] {
+    transition-duration: 0s;
+  }
+
+  .motion-control {
+    transition-property: background-color, border-color, color, box-shadow, opacity, translate;
+    transition-duration: var(--motion-duration-fast);
+    transition-timing-function: var(--motion-ease-standard);
+  }
+
+  .motion-item {
+    transition-property: background-color, color, box-shadow, opacity;
+    transition-duration: var(--motion-duration-fast);
+    transition-timing-function: var(--motion-ease-standard);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-duration-fast: 0.01ms;
+    --motion-duration-base: 0.01ms;
+    --motion-duration-slow: 0.01ms;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0s !important;
+    scroll-behavior: auto !important;
+  }
+}

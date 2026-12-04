@@ -3,7 +3,7 @@ import type {
   AnyWidgetDefinition,
   AnyWidgetImplementation,
   WidgetInstance,
-  WidgetPreset,
+  WidgetSize,
 } from '../widget-system/contract';
 import { useComponents } from '../widget-system/react';
 
@@ -22,12 +22,12 @@ class PreviewBoundary extends Component<
 
 export interface WidgetPreviewProps {
   instance: WidgetInstance;
-  preset: WidgetPreset;
+  size: WidgetSize;
   language: 'zh-CN' | 'en';
 }
 
 /** Loads only the registered implementation's optional, noninteractive preview. */
-export function WidgetPreview({ instance, preset, language }: WidgetPreviewProps) {
+export function WidgetPreview({ instance, size, language }: WidgetPreviewProps) {
   const registry = useComponents();
   const registryVersion = registry.versionOf(instance.componentType);
   const definition = registry.getWidget(instance.componentType);
@@ -80,10 +80,10 @@ export function WidgetPreview({ instance, preset, language }: WidgetPreviewProps
   if (!Preview) return fallback;
   return (
     <PreviewBoundary
-      key={`${registryVersion}:${instance.componentType}:${preset.id}:${instance.revision}`}
+      key={`${registryVersion}:${instance.componentType}:${size.id}:${instance.revision}`}
       fallback={fallback}
     >
-      <Preview instance={instance} preset={preset} language={language} />
+      <Preview instance={instance} size={size} language={language} />
     </PreviewBoundary>
   );
 }

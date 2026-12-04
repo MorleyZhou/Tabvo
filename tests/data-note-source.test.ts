@@ -92,6 +92,7 @@ describe('atomic note creation from a widget source', () => {
     expect(after.notes).toHaveLength(2);
     expect(after.notes).toContainEqual(note);
     expect(after.settings.workbench).toEqual({
+      gridVersion: 2,
       revision: before.settings.workbench!.revision + 1,
       layout: before.settings.workbench!.layout,
       instances: [

@@ -111,7 +111,7 @@ describe('search instance configuration persistence', () => {
     expect(saved).toMatchObject({
       revision: 1,
       instances: [{ revision: 1, config: { engine: 'bing' } }],
-      layout: [{ x: 0, y: 3, width: 3, height: 1 }],
+      layout: [{ x: 0, y: 3, width: 6, height: 2 }],
     });
     expect(await workbench(repository)).toEqual(saved);
     expect(draft.instances[0]!.revision).toBe(0);

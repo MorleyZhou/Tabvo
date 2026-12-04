@@ -1,0 +1,43 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { startCalendarTicker } from '../src/widgets/calendar/ticker';
+afterEach(() => vi.useRealTimers());
+describe('calendar minute lifecycle', () => {
+  it('aligns to the next minute, stops when hidden and refreshes immediately after visibility resumes', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-04T12:00:40Z'));
+    const surface = Object.assign(new EventTarget(), { hidden: false });
+    const tick = vi.fn();
+    const controller = new AbortController();
+    const stop = startCalendarTicker(tick, { signal: controller.signal, surface });
+    expect(tick).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(19_999);
+    expect(tick).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(tick).toHaveBeenCalledTimes(2);
+    surface.hidden = true;
+    surface.dispatchEvent(new Event('visibilitychange'));
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(180_000);
+    expect(tick).toHaveBeenCalledTimes(2);
+    surface.hidden = false;
+    surface.dispatchEvent(new Event('visibilitychange'));
+    expect(tick).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(1);
+    controller.abort();
+    expect(vi.getTimerCount()).toBe(0);
+    surface.dispatchEvent(new Event('visibilitychange'));
+    expect(tick).toHaveBeenCalledTimes(3);
+    stop();
+  });
+  it('does not start for an already aborted or hidden surface', () => {
+    vi.useFakeTimers();
+    const signal = AbortSignal.abort();
+    const tick = vi.fn();
+    startCalendarTicker(tick, { signal });
+    const surface = Object.assign(new EventTarget(), { hidden: true });
+    const stop = startCalendarTicker(tick, { surface });
+    expect(tick).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    stop();
+  });
+});

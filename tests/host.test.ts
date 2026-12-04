@@ -265,6 +265,10 @@ describe('sidebar lifecycle and navigation', () => {
     await f.controller.openView('notes', { noteId: 'one' });
     await f.controller.openView('notes', { noteId: 'two' });
     expect(notes.view.onActivate).toHaveBeenLastCalledWith({ noteId: 'two' });
+    expect(notes.loader).toHaveBeenCalledOnce();
+    expect(notes.view.mount).toHaveBeenCalledOnce();
+    expect(notes.view.onDeactivate).not.toHaveBeenCalled();
+    expect(notes.view.unmount).not.toHaveBeenCalled();
     await f.controller.goBack();
     expect(f.container.visibleView).toBe('favorites');
     await f.controller.dispose();
@@ -298,6 +302,154 @@ describe('sidebar lifecycle and navigation', () => {
     ]);
     expect(f.container.visibleView).toBe('notes');
     expect(f.onError).not.toHaveBeenCalled();
+    await f.controller.dispose();
+  });
+});
+
+describe('mounted sidebar parameter navigation', () => {
+  it('updates selection without replacing the mounted view or its query and scroll state', async () => {
+    const f = fixture();
+    const local = { query: '', selectedItemId: '' };
+    const notes = f.register('notes', {
+      mount: vi.fn(() => {
+        f.container.visibleView = 'notes';
+        f.container.scrollTop = 0;
+        local.query = '';
+      }),
+      onActivate: vi.fn((params) => {
+        local.selectedItemId = String(params?.selectedItemId ?? '');
+      }),
+    });
+    await f.controller.openView('notes', { selectedItemId: 'one' });
+    local.query = 'meeting';
+    f.container.scrollTop = 168;
+    await f.controller.openView('notes', { selectedItemId: 'two' });
+    expect(local).toEqual({ query: 'meeting', selectedItemId: 'two' });
+    expect(f.container.scrollTop).toBe(168);
+    expect(f.controller.currentEntry).toEqual({ id: 'notes', params: { selectedItemId: 'two' } });
+    expect(notes.loader).toHaveBeenCalledOnce();
+    expect(notes.view.mount).toHaveBeenCalledOnce();
+    expect(f.container.replaceChildren).not.toHaveBeenCalled();
+    expect(f.onChange).toHaveBeenCalledTimes(2);
+    await f.controller.dispose();
+  });
+
+  it('reloads a new registration even when its loader returns the same component object', async () => {
+    const f = fixture();
+    const notes = f.register('notes');
+    await f.controller.openView('notes', { selectedItemId: 'one' });
+    f.registry.unregister('notes');
+    f.registry.register('notes', notes.loader);
+    await f.controller.openView('notes', { selectedItemId: 'two' });
+    expect(notes.loader).toHaveBeenCalledTimes(2);
+    expect(notes.view.mount).toHaveBeenCalledTimes(2);
+    expect(notes.view.onDeactivate).toHaveBeenCalledOnce();
+    expect(notes.view.unmount).toHaveBeenCalledOnce();
+    expect(notes.view.onActivate).toHaveBeenLastCalledWith({ selectedItemId: 'two' });
+    await f.controller.dispose();
+  });
+
+  it('retains the last successful entry and return stack after an activation error, then retries', async () => {
+    const f = fixture();
+    f.register('favorites');
+    const failure = new Error('Invalid selected item');
+    const notes = f.register('notes', {
+      onActivate: vi.fn((params) => {
+        if (params?.selectedItemId === 'invalid') throw failure;
+      }),
+    });
+    await f.controller.openView('favorites');
+    await f.controller.openView('notes', { selectedItemId: 'one' });
+    await f.controller.openView('notes', { selectedItemId: 'invalid' });
+    expect(f.onError).toHaveBeenCalledWith(failure);
+    expect(f.controller.currentEntry).toEqual({ id: 'notes', params: { selectedItemId: 'one' } });
+    expect(f.container.visibleView).toBe('notes');
+    expect(notes.view.unmount).not.toHaveBeenCalled();
+    expect(f.controller.pendingEntry).toBeNull();
+    await f.controller.openView('notes', { selectedItemId: 'two' });
+    expect(f.controller.currentEntry).toEqual({ id: 'notes', params: { selectedItemId: 'two' } });
+    expect(notes.view.mount).toHaveBeenCalledOnce();
+    await f.controller.goBack();
+    expect(f.container.visibleView).toBe('favorites');
+    await f.controller.dispose();
+  });
+
+  it.each(['clear', 'dispose'] as const)(
+    'does not publish a parameter update after %s and releases its mounted root once',
+    async (operation) => {
+      const f = fixture();
+      const started = deferred();
+      const activated = deferred();
+      const notes = f.register('notes', {
+        onActivate: vi.fn(async (params) => {
+          if (params?.selectedItemId === 'two') {
+            started.resolve();
+            await activated.promise;
+          }
+        }),
+      });
+      await f.controller.openView('notes', { selectedItemId: 'one' });
+      const open = f.controller.openView('notes', { selectedItemId: 'two' });
+      await started.promise;
+      const clear = f.controller[operation]();
+      activated.resolve();
+      await Promise.all([open, clear]);
+      expect(notes.view.mount).toHaveBeenCalledOnce();
+      expect(notes.view.onDeactivate).toHaveBeenCalledOnce();
+      expect(notes.view.unmount).toHaveBeenCalledOnce();
+      expect(f.container.visibleView).toBeNull();
+      expect(f.controller.currentEntry).toBeNull();
+      expect(f.onChange).toHaveBeenCalledOnce();
+      expect(f.onError).not.toHaveBeenCalled();
+      await f.controller.openView('notes', { selectedItemId: 'three' });
+      expect(notes.view.mount).toHaveBeenCalledTimes(operation === 'clear' ? 2 : 1);
+      await f.controller.dispose();
+    },
+  );
+
+  it('releases an active view unplugged during parameter activation before loading its replacement', async () => {
+    const f = fixture();
+    const started = deferred();
+    const activated = deferred();
+    const old = f.register('notes', {
+      onActivate: vi.fn(async (params) => {
+        if (params?.selectedItemId === 'two') {
+          started.resolve();
+          await activated.promise;
+        }
+      }),
+    });
+    await f.controller.openView('notes', { selectedItemId: 'one' });
+    const open = f.controller.openView('notes', { selectedItemId: 'two' });
+    await started.promise;
+    f.registry.unregister('notes');
+    const replacement = f.register('notes');
+    activated.resolve();
+    await open;
+    expect(old.view.unmount).toHaveBeenCalledOnce();
+    expect(f.controller.currentEntry).toBeNull();
+    expect(f.onChange).toHaveBeenCalledOnce();
+    expect(replacement.view.mount).not.toHaveBeenCalled();
+    await f.controller.openView('notes', { selectedItemId: 'three' });
+    expect(replacement.view.mount).toHaveBeenCalledOnce();
+    expect(replacement.view.onActivate).toHaveBeenCalledWith({ selectedItemId: 'three' });
+    await f.controller.dispose();
+  });
+
+  it('resets the return stack while keeping an already mounted default view', async () => {
+    const f = fixture(() => 'notes');
+    const notes = f.register('notes');
+    f.register('favorites');
+    await f.controller.openView('notes', { selectedItemId: 'one' });
+    await f.controller.openView('favorites');
+    await f.controller.openView('notes', { selectedItemId: 'two' });
+    await f.controller.reset();
+    await f.controller.goBack();
+    expect(f.container.visibleView).toBe('notes');
+    expect(notes.view.onActivate).toHaveBeenLastCalledWith(undefined);
+    expect(notes.loader).toHaveBeenCalledTimes(2);
+    expect(notes.view.mount).toHaveBeenCalledTimes(2);
+    expect(notes.view.unmount).toHaveBeenCalledOnce();
     await f.controller.dispose();
   });
 });

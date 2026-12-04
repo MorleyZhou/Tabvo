@@ -5,7 +5,7 @@ import {
   NOTES_TYPE,
   NOTES_VIEW_ID,
   notesConfig,
-  notesPresets,
+  notesSizes,
   notesTitle,
   type NotesConfig,
 } from './config';
@@ -16,9 +16,16 @@ export const notesWidget: WidgetDefinition<NotesConfig> = {
   title: notesTitle,
   icon: Notebook,
   category: 'tools',
-  presets: notesPresets,
-  defaultPresetId: 'list-2x1',
-  defaultPlacement: { x: 5, y: 1 },
+  catalog: {
+    description: {
+      'zh-CN': '记录想法与正文，通过侧栏切换便笺。',
+      en: 'Capture ideas and writing, and switch notes in the sidebar.',
+    },
+    accent: 'yellow',
+  },
+  sizes: notesSizes,
+  defaultSizeId: '2x1',
+  defaultPlacement: { x: 10, y: 2 },
   multiplicity: { mode: 'single' },
   sidebar: { mode: 'list', viewId: NOTES_VIEW_ID, projectionId: NOTES_PROJECTION_ID },
   config: notesConfig,

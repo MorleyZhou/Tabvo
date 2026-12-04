@@ -8,17 +8,23 @@ export const searchDefinition = {
   title: { 'zh-CN': '搜索', en: 'Search' },
   icon: Search,
   category: 'tools',
-  presets: [
+  catalog: {
+    description: {
+      'zh-CN': '使用默认或自选引擎搜索，直接打开网址。',
+      en: 'Search with your default or chosen engine, or open a web address.',
+    },
+    accent: 'teal',
+  },
+  sizes: [
+    { id: 'compact', columns: 1, rows: 1 },
     {
-      id: 'search-3x1',
-      kind: 'wide',
-      title: { 'zh-CN': '搜索框', en: 'Search field' },
-      columns: 3,
-      rows: 1,
+      id: '3x1',
+      columns: 6,
+      rows: 2,
     },
   ],
-  defaultPresetId: 'search-3x1',
-  defaultPlacement: { x: 2, y: 1 },
+  defaultSizeId: '3x1',
+  defaultPlacement: { x: 4, y: 2 },
   multiplicity: { mode: 'single' },
   sidebar: { mode: 'none' },
   config: searchConfig,

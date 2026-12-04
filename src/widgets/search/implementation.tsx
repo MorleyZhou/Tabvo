@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useForm } from '@tanstack/react-form';
 import { Button } from '../../components/ui/button';
 import { Label } from '../../components/ui/label';
@@ -11,7 +11,9 @@ import {
   DropdownMenuRadioItem,
 } from '../../components/ui/dropdown-menu';
 import { Input } from '../../components/ui/input';
-import { ChevronDown, Globe } from 'lucide-react';
+import { ChevronDown, Globe, Search } from 'lucide-react';
+import { WidgetIcon } from '../../components/WidgetIcon';
+import { Modal } from '../../ui/primitives';
 import type {
   WidgetPreviewProps,
   WidgetSettingsProps,
@@ -52,18 +54,30 @@ function EngineIcon({
   );
 }
 
-export function View({ instance, ctx }: WidgetViewProps<SearchConfig>) {
+export function View({ instance, size, ctx }: WidgetViewProps<SearchConfig>) {
   const [query, setQuery] = useState('');
   const [saving, setSaving] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const compact = size.id === 'compact';
   const engine = instance.config.engine;
   const active = ctx.visibility === 'active' && !ctx.signal.aborted;
   const t = (zh: string, en: string) => (ctx.language === 'en' ? en : zh);
   useEffect(() => {
-    if (!active || ctx.editing) setMenuOpen(false);
-  }, [active, ctx.editing]);
+    function close() {
+      setMenuOpen(false);
+      setDialogOpen(false);
+    }
+    if (!active || ctx.editing || !compact) close();
+    ctx.signal.addEventListener('abort', close, { once: true });
+    return () => ctx.signal.removeEventListener('abort', close);
+  }, [active, ctx.editing, compact, ctx.signal]);
+  useEffect(() => {
+    if (dialogOpen && compact && active && !ctx.editing) input.current?.focus();
+  }, [dialogOpen, compact, active, ctx.editing]);
   function selectEngine(value: string) {
-    if (saving || ctx.editing || !active) return;
+    if (saving || ctx.editing || !active || ctx.signal.aborted) return;
     let config: SearchConfig;
     try {
       config = parseSearchConfig({ engine: value });
@@ -77,13 +91,13 @@ export function View({ instance, ctx }: WidgetViewProps<SearchConfig>) {
       .catch((error) => ctx.reportError(error))
       .finally(() => setSaving(false));
   }
-  return (
+  const searchForm = (
     <form
       className="tabvo-search"
       role="search"
       onSubmit={(event) => {
         event.preventDefault();
-        if (saving || ctx.editing || !active) return;
+        if (saving || ctx.editing || !active || ctx.signal.aborted) return;
         void searchWeb(query, engine).catch((error) => ctx.reportError(error));
       }}
     >
@@ -118,6 +132,8 @@ export function View({ instance, ctx }: WidgetViewProps<SearchConfig>) {
       </DropdownMenu>
       <span className="tabvo-search-divider" aria-hidden="true" />
       <Input
+        ref={input}
+        autoFocus={compact}
         className="h-[50px] flex-1 border-0 bg-transparent p-0 shadow-none focus-visible:ring-0"
         aria-label={t('搜索网页', 'Search the web')}
         placeholder={t('搜索网页或输入网址', 'Search the web or enter a URL')}
@@ -126,11 +142,56 @@ export function View({ instance, ctx }: WidgetViewProps<SearchConfig>) {
         onChange={(event) => setQuery(event.target.value)}
         onContextMenu={(event) => event.stopPropagation()}
       />
+      {compact && (
+        <Button
+          type="submit"
+          size="icon-sm"
+          variant="ghost"
+          aria-label={t('搜索', 'Search')}
+          disabled={saving || ctx.editing || !active}
+        >
+          <Search aria-hidden="true" />
+        </Button>
+      )}
     </form>
+  );
+  return compact ? (
+    <>
+      <WidgetIcon
+        icon={Search}
+        title={t('搜索', 'Search')}
+        disabled={ctx.editing || !active}
+        onClick={() => {
+          if (!ctx.editing && active && !ctx.signal.aborted) setDialogOpen(true);
+        }}
+      />
+      <Modal
+        open={dialogOpen && active && !ctx.editing}
+        onOpenChange={(open) => {
+          setDialogOpen(open && active && !ctx.editing);
+          if (!open) setMenuOpen(false);
+        }}
+        title={t('搜索网页', 'Search the web')}
+      >
+        {searchForm}
+      </Modal>
+    </>
+  ) : (
+    searchForm
   );
 }
 
-export function Preview({ instance, language }: WidgetPreviewProps<SearchConfig>) {
+export function Preview({ instance, size, language }: WidgetPreviewProps<SearchConfig>) {
+  if (size.id === 'compact') {
+    return (
+      <div className="workspace-widget-icon" aria-hidden="true">
+        <span className="workspace-widget-symbol">
+          <Search size={27} strokeWidth={1.8} />
+        </span>
+        <span className="workspace-widget-label">{language === 'en' ? 'Search' : '搜索'}</span>
+      </div>
+    );
+  }
   return (
     <div className="tabvo-search-preview" aria-hidden="true">
       <EngineIcon engine={instance.config.engine} size={14} />
